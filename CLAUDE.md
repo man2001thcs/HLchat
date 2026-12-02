@@ -14,7 +14,7 @@ Workspace npm: `server/` (backend chat, đang là Node 22 + Express + PostgreSQL
 
 ## Backend Rust (chốt 02/12)
 
-- Lý do: RAM VM 2,8 GB (Rust ~20 MB so với Node ~100 MB). axum + tokio, sqlx, redis, aws-sdk-s3, argon2, web-push.
+- Lý do: RAM VM 2,8 GB (Rust ~20 MB so với Node ~100 MB). axum + tokio, sqlx, redis, aws-sdk-s3, scrypt (giữ hash cũ – không argon2), web-push. Thiết kế chi tiết: [docs/design/backend-rust.md](docs/design/backend-rust.md).
 - **Giữ nguyên hợp đồng**: API `/chat-api`, giao thức WebSocket, Bot API, schema DB → web / desktop / ERP không đổi.
 - Bản Node (ERP commit `7b336baf`, đủ job A–F) là **đặc tả tham chiếu**. Viết test hợp đồng HTTP / WS chạy vào cả 2 bản; Rust đạt hết mới đổi image và xóa bản Node.
 - Tính năng mới trong lúc chuyển: ghi thiết kế trước, làm ở bản Rust (không thêm vào bản Node trừ khi sửa lỗi).

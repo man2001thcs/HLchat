@@ -6,6 +6,14 @@ Sinh bằng `node docs/tools/render-diagrams.mjs` từ các khối Mermaid trong
 
 ![architecture__ui-guidelines-1](architecture__ui-guidelines-1.svg)
 
+## design/backend-rust.md
+
+![design__backend-rust-1](design__backend-rust-1.svg)
+
+![design__backend-rust-2](design__backend-rust-2.svg)
+
+![design__backend-rust-3](design__backend-rust-3.svg)
+
 ## design/chat-dot-2-doc-lap-goi-bot.md
 
 ![design__chat-dot-2-doc-lap-goi-bot-1](design__chat-dot-2-doc-lap-goi-bot-1.svg)

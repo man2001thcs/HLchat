@@ -19,7 +19,7 @@ Người dùng chốt 02/12:
 
 7. **Repo riêng `HLchat`** (người dùng tạo 02/12): server / web / desktop / deploy / docs. ERP chỉ giữ điểm tích hợp (OAuth provider, outbox Bot API, Trợ lý AI client, iframe).
    Tài liệu thiết kế / sprint của HLchat ghi trong repo này (`docs/`); ERP giữ tài liệu phần tích hợp.
-8. **Backend chat viết lại bằng Rust** (chốt 02/12; lý do chính: RAM VM 2,8 GB – Rust ~20 MB so với Node ~100 MB): axum + tokio, sqlx (PostgreSQL), redis, aws-sdk-s3, argon2, web-push.
+8. **Backend chat viết lại bằng Rust** (chốt 02/12; lý do chính: RAM VM 2,8 GB – Rust ~20 MB so với Node ~100 MB): axum + tokio, sqlx (PostgreSQL), redis, aws-sdk-s3, scrypt (giữ hash cũ – không argon2), web-push. Thiết kế chi tiết: [backend-rust.md](backend-rust.md).
    **Giữ nguyên hợp đồng**: API `/chat-api`, giao thức WebSocket, Bot API, schema DB – web / desktop / ERP không đổi. Bản Node là đặc tả tham chiếu;
    bộ **test hợp đồng** HTTP/WS chạy được vào cả 2 bản; Rust đạt hết mới đổi image và xóa bản Node.
    **Cập nhật 02/12 tối:** job D (emoji / sticker / GIF), E (app `/chat-app/`, PWA) và F (§2.6 cơ bản, §2.7 bảo mật) đã xong trên bản Node trong repo ERP

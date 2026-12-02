@@ -1,0 +1,32 @@
+module.exports = {
+  vi: {
+    incomingCall: 'Cuộc gọi đến',
+    open: 'Mở', mute: 'Tắt thông báo 1 giờ', startup: 'Chạy khi khởi động',
+    server: 'Đổi máy chủ', quit: 'Thoát', unread: 'chưa đọc',
+    setup: 'Cấu hình máy chủ ERP', url: 'URL máy chủ', save: 'Kết nối', cancel: 'Hủy',
+    invalid: 'Nhập URL HTTPS của máy chủ ERP. HTTP chỉ dùng được với localhost.',
+    saveFailed: 'Không thể lưu cấu hình máy chủ.',
+    offline: 'Mất kết nối', offlineDetail: 'Ứng dụng sẽ tự kết nối lại khi máy chủ ERP truy cập được.',
+    retry: 'Thử lại', startupFailed: 'Không thể cập nhật tùy chọn chạy khi khởi động.',
+  },
+  en: {
+    incomingCall: 'Incoming call',
+    open: 'Open', mute: 'Mute notifications for 1 hour', startup: 'Run at startup',
+    server: 'Change server', quit: 'Quit', unread: 'unread',
+    setup: 'Configure ERP server', url: 'Server URL', save: 'Connect', cancel: 'Cancel',
+    invalid: 'Enter an HTTPS ERP server URL. HTTP is allowed only for localhost.',
+    saveFailed: 'Could not save server configuration.',
+    offline: 'Connection lost', offlineDetail: 'The app will reconnect when the ERP server is reachable.',
+    retry: 'Retry', startupFailed: 'Could not update run at startup.',
+  },
+  zh: {
+    incomingCall: '来电',
+    open: '打开', mute: '静音通知 1 小时', startup: '开机时启动',
+    server: '更改服务器', quit: '退出', unread: '条未读',
+    setup: '配置 ERP 服务器', url: '服务器地址', save: '连接', cancel: '取消',
+    invalid: '请输入 ERP 服务器的 HTTPS 地址。HTTP 仅适用于本机地址。',
+    saveFailed: '无法保存服务器配置。',
+    offline: '连接已断开', offlineDetail: 'ERP 服务器恢复连接后，应用将自动重新连接。',
+    retry: '重试', startupFailed: '无法更新开机启动设置。',
+  },
+};

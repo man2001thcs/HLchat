@@ -1,0 +1,362 @@
+@import "tailwindcss" source("./");
+
+:root {
+  --scroll-thumb: #94a3b8;
+  --scroll-thumb-hover: #64748b;
+  --scroll-track: #f1f5f9;
+  --scroll-accent: #60a5fa;
+  --scroll-accent-hover: #3b82f6;
+  --scroll-accent-track: #e2e8f0;
+}
+html[data-theme='dark'] {
+  --scroll-thumb: #475569;
+  --scroll-thumb-hover: #64748b;
+  --scroll-track: #0f172a;
+  --scroll-accent: #3b82f6;
+  --scroll-accent-hover: #60a5fa;
+  --scroll-accent-track: #090d16;
+}
+/* Không cuộn ngang cả trang (bảng rộng tự cuộn trong khung riêng) */
+html,
+body {
+  overflow-x: clip;
+}
+/* Kéo quá đỉnh / đáy (nảy, kéo để tải lại, thanh địa chỉ co giãn): vùng lộ ra mang màu khung thay vì trắng.
+   body tự tô nền trang (sáng: trắng; tối: mục "Chế độ tối") nên nội dung không đổi màu. */
+html {
+  background-color: var(--app-chrome);
+}
+body {
+  background-color: #ffffff;
+}
+/* Thanh cuộn trang mảnh, màu theo nền sáng / tối (kế thừa xuống mọi vùng cuộn: thân modal, ngăn kéo...) */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+  /* Luôn giữ chỗ thanh cuộn: khóa cuộn khi mở modal không đổi bề rộng trang (không giật ngang, không dàn lại cả trang) */
+  scrollbar-gutter: stable;
+}
+@media (max-width: 767px) {
+  /* Màn hình hẹp: ẩn thanh cuộn trang (vẫn cuộn được) - nội dung dùng hết bề ngang */
+  html {
+    scrollbar-width: none;
+  }
+  html::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+:root { --app-chrome: #0f172a; }
+
+/* Chat: bong bóng của tôi / số chưa đọc / nút gửi theo màu khung. Nền tối: màu khung mặc định trùng nền trang
+   -> pha sáng hơn để còn thấy bong bóng (document/design/chat-noi-bo.md §7) */
+.chat-chrome-fill { background-color: var(--app-chrome); }
+html[data-theme='dark'] .chat-chrome-fill { background-color: color-mix(in srgb, var(--app-chrome) 50%, #3b82f6); }
+
+/* Cỡ chữ: phóng theo rem */
+html[data-font='sm'] {
+  font-size: 14px;
+}
+html[data-font='lg'] {
+  font-size: 18px;
+}
+
+/* Giảm hiệu ứng chuyển động */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Modal dùng chung (mọi lớp phủ .fixed.inset-0, không phải sửa từng modal) - mượt như Bộ đàm (BottomSheet):
+   - KHÔNG làm mờ nền (backdrop-filter): nền nhòe dưới khung modal phải tính lại mỗi khung hình khi cuộn / hiệu ứng -> giật.
+   - Mở: nền tối mờ dần, khung modal mờ dần + phóng nhẹ (chỉ opacity & `scale` - GPU, không đè transform / translate của modal).
+   - Đóng: utils/modalTransitions.ts dựng bản sao [data-modal-ghost] rồi chạy app-modal-*-out.
+   - Cuộn trong modal không kéo theo trang phía sau (overscroll-behavior).
+   BottomSheet ([data-sheet]) có hiệu ứng riêng. Tắt tất cả bằng Cài đặt › Giảm hiệu ứng (html.reduce-motion). */
+.fixed.inset-0:not([data-sheet]),
+.fixed.inset-0:not([data-sheet]) * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.fixed.inset-0 :is(.overflow-y-auto, .overflow-auto, .overflow-y-scroll) {
+  overscroll-behavior: contain;
+}
+@keyframes app-modal-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes app-modal-panel-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+}
+@keyframes app-modal-overlay-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes app-modal-panel-out {
+  to {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+.fixed.inset-0:not([data-sheet], .no-modal-anim, [data-modal-ghost]) {
+  animation: app-modal-overlay-in 200ms ease-out backwards;
+}
+.fixed.inset-0:not([data-sheet], .no-modal-anim, [data-modal-ghost]) > :last-child {
+  animation: app-modal-panel-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+/* Tạm dừng hiệu ứng tới khi lượt dựng xong (modalTransitions.ts bỏ thuộc tính sau 2 khung hình) */
+.fixed.inset-0[data-modal-wait],
+.fixed.inset-0[data-modal-wait] > :last-child {
+  animation-play-state: paused !important;
+}
+[data-modal-ghost] {
+  animation: app-modal-overlay-out 200ms ease-in forwards !important;
+  pointer-events: none !important;
+}
+[data-modal-ghost] > :last-child {
+  animation: app-modal-panel-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
+}
+
+/* Chế độ tối cho các lớp màu sáng dùng trong chat. */
+html[data-theme='dark'] body {
+  background-color: #020617;
+}
+/* Khung trắng bọc trực tiếp ảnh (logo) giữ nền trắng */
+html[data-theme='dark'] :is(.bg-white, .bg-slate-50):not(:has(> img)) {
+  background-color: #0f172a !important;
+}
+html[data-theme='dark'] :is(.bg-slate-100, .bg-white\/90) {
+  background-color: #1e293b !important;
+}
+html[data-theme='dark'] :is(.bg-slate-200) {
+  background-color: #334155 !important;
+}
+html[data-theme='dark'] :is(.hover\:bg-slate-100):hover {
+  background-color: #1e293b !important;
+}
+html[data-theme='dark'] :is(.text-slate-900) {
+  color: #f1f5f9 !important;
+}
+html[data-theme='dark'] :is(.text-slate-800) {
+  color: #e2e8f0 !important;
+}
+html[data-theme='dark'] :is(.text-slate-700) {
+  color: #cbd5e1 !important;
+}
+html[data-theme='dark'] :is(.text-slate-600) {
+  color: #94a3b8 !important;
+}
+html[data-theme='dark'] :is(.border-slate-200, .border-slate-300) {
+  border-color: #334155 !important;
+}
+html[data-theme='dark'] :is(.divide-slate-200) > :not(:last-child) {
+  border-color: #334155 !important;
+}
+html[data-theme='dark'] :is(input, select, textarea):not(.keep-light *)::placeholder {
+  color: #64748b;
+}
+
+html[data-theme='dark'] :is([class^="bg-slate-50/"], [class*=" bg-slate-50/"], [class^="bg-slate-100/"], [class*=" bg-slate-100/"], [class^="bg-gray-50/"], [class*=" bg-gray-50/"], [class^="bg-white/"], [class*=" bg-white/"]) {
+  background-color: #1e293b !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-slate-50"], [class*="hover:bg-slate-100"], [class*="hover:bg-gray-50"], [class*="hover:bg-gray-100"], [class*="hover:bg-white"]):hover {
+  background-color: #1e293b !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-slate-200"], [class*="hover:bg-gray-200"]):hover {
+  background-color: #334155 !important;
+}
+html[data-theme='dark'] :is([class^="bg-red-50/"], [class*=" bg-red-50/"], [class^="bg-red-100/"], [class*=" bg-red-100/"]) {
+  background-color: rgba(239, 68, 68, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-red-50"], [class*="hover:bg-red-100"]):hover {
+  background-color: rgba(239, 68, 68, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-orange-50/"], [class*=" bg-orange-50/"], [class^="bg-orange-100/"], [class*=" bg-orange-100/"]) {
+  background-color: rgba(249, 115, 22, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-orange-50"], [class*="hover:bg-orange-100"]):hover {
+  background-color: rgba(249, 115, 22, 0.24) !important;
+}
+html[data-theme='dark'] :is(.bg-amber-50, [class^="bg-amber-50/"], [class*=" bg-amber-50/"], [class^="bg-amber-100/"], [class*=" bg-amber-100/"]) {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-amber-50"], [class*="hover:bg-amber-100"]):hover {
+  background-color: rgba(245, 158, 11, 0.24) !important;
+}
+html[data-theme='dark'] :is(.text-amber-700) {
+  color: #fcd34d !important;
+}
+html[data-theme='dark'] :is(.border-amber-200) {
+  border-color: rgba(245, 158, 11, 0.4) !important;
+}
+html[data-theme='dark'] :is([class^="bg-yellow-50/"], [class*=" bg-yellow-50/"], [class^="bg-yellow-100/"], [class*=" bg-yellow-100/"]) {
+  background-color: rgba(234, 179, 8, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-yellow-50"], [class*="hover:bg-yellow-100"]):hover {
+  background-color: rgba(234, 179, 8, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-lime-50/"], [class*=" bg-lime-50/"], [class^="bg-lime-100/"], [class*=" bg-lime-100/"]) {
+  background-color: rgba(132, 204, 22, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-lime-50"], [class*="hover:bg-lime-100"]):hover {
+  background-color: rgba(132, 204, 22, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-green-50/"], [class*=" bg-green-50/"], [class^="bg-green-100/"], [class*=" bg-green-100/"]) {
+  background-color: rgba(34, 197, 94, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-green-50"], [class*="hover:bg-green-100"]):hover {
+  background-color: rgba(34, 197, 94, 0.24) !important;
+}
+html[data-theme='dark'] :is(.bg-emerald-50, .bg-emerald-100, [class^="bg-emerald-50/"], [class*=" bg-emerald-50/"], [class^="bg-emerald-100/"], [class*=" bg-emerald-100/"]) {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-emerald-50"], [class*="hover:bg-emerald-100"]):hover {
+  background-color: rgba(16, 185, 129, 0.24) !important;
+}
+html[data-theme='dark'] :is(.text-emerald-700, .text-emerald-800) {
+  color: #6ee7b7 !important;
+}
+html[data-theme='dark'] :is(.border-emerald-200) {
+  border-color: rgba(16, 185, 129, 0.4) !important;
+}
+html[data-theme='dark'] :is([class^="bg-teal-50/"], [class*=" bg-teal-50/"], [class^="bg-teal-100/"], [class*=" bg-teal-100/"]) {
+  background-color: rgba(20, 184, 166, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-teal-50"], [class*="hover:bg-teal-100"]):hover {
+  background-color: rgba(20, 184, 166, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-cyan-50/"], [class*=" bg-cyan-50/"], [class^="bg-cyan-100/"], [class*=" bg-cyan-100/"]) {
+  background-color: rgba(6, 182, 212, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-cyan-50"], [class*="hover:bg-cyan-100"]):hover {
+  background-color: rgba(6, 182, 212, 0.24) !important;
+}
+html[data-theme='dark'] :is(.bg-sky-50, .bg-sky-100, [class^="bg-sky-50/"], [class*=" bg-sky-50/"], [class^="bg-sky-100/"], [class*=" bg-sky-100/"]) {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-sky-50"], [class*="hover:bg-sky-100"]):hover {
+  background-color: rgba(14, 165, 233, 0.24) !important;
+}
+html[data-theme='dark'] :is(.text-sky-700) {
+  color: #7dd3fc !important;
+}
+html[data-theme='dark'] :is(.border-sky-200) {
+  border-color: rgba(14, 165, 233, 0.4) !important;
+}
+html[data-theme='dark'] :is(.bg-blue-50, [class^="bg-blue-50/"], [class*=" bg-blue-50/"], [class^="bg-blue-100/"], [class*=" bg-blue-100/"]) {
+  background-color: rgba(59, 130, 246, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-blue-50"], [class*="hover:bg-blue-100"]):hover {
+  background-color: rgba(59, 130, 246, 0.24) !important;
+}
+html[data-theme='dark'] :is(.border-blue-200) {
+  border-color: rgba(59, 130, 246, 0.4) !important;
+}
+html[data-theme='dark'] :is([class^="bg-indigo-50/"], [class*=" bg-indigo-50/"], [class^="bg-indigo-100/"], [class*=" bg-indigo-100/"]) {
+  background-color: rgba(99, 102, 241, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-indigo-50"], [class*="hover:bg-indigo-100"]):hover {
+  background-color: rgba(99, 102, 241, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-violet-50/"], [class*=" bg-violet-50/"], [class^="bg-violet-100/"], [class*=" bg-violet-100/"]) {
+  background-color: rgba(139, 92, 246, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-violet-50"], [class*="hover:bg-violet-100"]):hover {
+  background-color: rgba(139, 92, 246, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-purple-50/"], [class*=" bg-purple-50/"], [class^="bg-purple-100/"], [class*=" bg-purple-100/"]) {
+  background-color: rgba(168, 85, 247, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-purple-50"], [class*="hover:bg-purple-100"]):hover {
+  background-color: rgba(168, 85, 247, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-fuchsia-50/"], [class*=" bg-fuchsia-50/"], [class^="bg-fuchsia-100/"], [class*=" bg-fuchsia-100/"]) {
+  background-color: rgba(217, 70, 239, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-fuchsia-50"], [class*="hover:bg-fuchsia-100"]):hover {
+  background-color: rgba(217, 70, 239, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-pink-50/"], [class*=" bg-pink-50/"], [class^="bg-pink-100/"], [class*=" bg-pink-100/"]) {
+  background-color: rgba(236, 72, 153, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-pink-50"], [class*="hover:bg-pink-100"]):hover {
+  background-color: rgba(236, 72, 153, 0.24) !important;
+}
+html[data-theme='dark'] :is(.bg-rose-50, .bg-rose-100, [class^="bg-rose-50/"], [class*=" bg-rose-50/"], [class^="bg-rose-100/"], [class*=" bg-rose-100/"]) {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+}
+html[data-theme='dark'] :is([class*="hover:bg-rose-50"], [class*="hover:bg-rose-100"]):hover {
+  background-color: rgba(244, 63, 94, 0.24) !important;
+}
+html[data-theme='dark'] :is(.text-rose-700, .text-rose-800) {
+  color: #fda4af !important;
+}
+html[data-theme='dark'] :is(.border-rose-200) {
+  border-color: rgba(244, 63, 94, 0.4) !important;
+}
+
+html[data-theme='dark'] :is([class^="bg-slate-200/"], [class*=" bg-slate-200/"], [class^="bg-gray-200/"], [class*=" bg-gray-200/"]) {
+  background-color: #1e293b !important;
+}
+html[data-theme='dark'] :is([class^="bg-red-200/"], [class*=" bg-red-200/"]) {
+  background-color: rgba(239, 68, 68, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-orange-200/"], [class*=" bg-orange-200/"]) {
+  background-color: rgba(249, 115, 22, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-amber-200/"], [class*=" bg-amber-200/"]) {
+  background-color: rgba(245, 158, 11, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-yellow-200/"], [class*=" bg-yellow-200/"]) {
+  background-color: rgba(234, 179, 8, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-lime-200/"], [class*=" bg-lime-200/"]) {
+  background-color: rgba(132, 204, 22, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-green-200/"], [class*=" bg-green-200/"]) {
+  background-color: rgba(34, 197, 94, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-emerald-200/"], [class*=" bg-emerald-200/"]) {
+  background-color: rgba(16, 185, 129, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-teal-200/"], [class*=" bg-teal-200/"]) {
+  background-color: rgba(20, 184, 166, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-cyan-200/"], [class*=" bg-cyan-200/"]) {
+  background-color: rgba(6, 182, 212, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-sky-200/"], [class*=" bg-sky-200/"]) {
+  background-color: rgba(14, 165, 233, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-blue-200/"], [class*=" bg-blue-200/"]) {
+  background-color: rgba(59, 130, 246, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-indigo-200/"], [class*=" bg-indigo-200/"]) {
+  background-color: rgba(99, 102, 241, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-violet-200/"], [class*=" bg-violet-200/"]) {
+  background-color: rgba(139, 92, 246, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-purple-200/"], [class*=" bg-purple-200/"]) {
+  background-color: rgba(168, 85, 247, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-fuchsia-200/"], [class*=" bg-fuchsia-200/"]) {
+  background-color: rgba(217, 70, 239, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-pink-200/"], [class*=" bg-pink-200/"]) {
+  background-color: rgba(236, 72, 153, 0.24) !important;
+}
+html[data-theme='dark'] :is([class^="bg-rose-200/"], [class*=" bg-rose-200/"]) {
+  background-color: rgba(244, 63, 94, 0.24) !important;
+}
+/* Chữ -950 (đậm nhất) trên nền nhạt -> tông -200 / -300 như các tông đậm khác. Bỏ qua phần tử có nền đặc -300..-500
+   (nhãn vàng / xanh đặc dùng chữ -950 có chủ ý để tương phản). */

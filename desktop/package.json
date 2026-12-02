@@ -1,0 +1,52 @@
+{
+  "name": "hlchat-desktop",
+  "version": "1.0.0",
+  "description": "HLchat desktop app",
+  "homepage": "https://npc-pacific.org",
+  "author": "NPC Pacific <erp@npc-pacific.org>",
+  "desktopName": "vn.hoalam.hlchat.desktop",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux",
+    "typecheck": "for file in *.js; do node --check \"$file\" || exit; done"
+  },
+  "devDependencies": {
+    "electron": "^41.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "vn.hoalam.hlchat",
+    "productName": "HLchat",
+    "artifactName": "HLchat-${version}-${arch}.${ext}",
+    "files": [
+      "*.js",
+      "local.html",
+      "local.css",
+      "assets/icon.png"
+    ],
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "executableName": "vn.hoalam.hlchat",
+      "category": "Network",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
+  }
+}

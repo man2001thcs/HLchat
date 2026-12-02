@@ -1,0 +1,94 @@
+name: hlchat
+
+services:
+  chat-db-init:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: hlchat-server:local
+    command: ["node", "/app/deploy/init-chat-db.mjs"]
+    environment:
+      CHAT_DATABASE_URL: ${CHAT_DATABASE_URL:?Set CHAT_DATABASE_URL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  hlchat-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: hlchat-server:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 17656
+    volumes:
+      - uploads:/app/server/public/uploads
+    depends_on:
+      chat-db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+        required: false
+
+  hlchat-web:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+      args:
+        VITE_ERP_URL: ${VITE_ERP_URL:-}
+    restart: unless-stopped
+    ports:
+      - "${CHAT_WEB_BIND:-127.0.0.1}:${CHAT_WEB_PORT:-17655}:80"
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/coturn/hlchat-entrypoint.sh"]
+    volumes:
+      - ./coturn/entrypoint.sh:/etc/coturn/hlchat-entrypoint.sh:ro
+      - ./coturn/turnserver.conf.template:/etc/coturn/npc-turnserver.conf.template:ro
+      - ${TURN_CERT_DIR:-./coturn}:/turn-certs:ro
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+      TURN_REALM: ${TURN_REALM:-hlchat}
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+      TURN_USER_QUOTA: ${TURN_USER_QUOTA:-12}
+      TURN_TOTAL_QUOTA: ${TURN_TOTAL_QUOTA:-200}
+      TURN_MAX_BPS: ${TURN_MAX_BPS:-0}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      TURN_ALLOWED_PEER_IP: ${TURN_ALLOWED_PEER_IP:-}
+      TURN_CERT: ${TURN_CERT:-}
+      TURN_PKEY: ${TURN_PKEY:-}
+
+  postgres:
+    image: postgres:17-alpine
+    profiles: [postgres]
+    environment:
+      POSTGRES_DB: npc_chat
+      POSTGRES_USER: ${POSTGRES_USER:-hlchat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d npc_chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    profiles: [redis]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  uploads:
+  postgres:

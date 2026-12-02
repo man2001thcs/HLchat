@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>HLchat</title>
+  <link rel="stylesheet" href="./local.css">
+  <script src="./local.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1 id="heading"></h1>
+    <form id="setup" hidden>
+      <label for="url"></label>
+      <input id="url" type="url" maxlength="2048" required>
+      <p id="error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="submit" id="save"></button>
+        <button type="button" id="cancel" hidden></button>
+      </div>
+    </form>
+    <section id="offline" hidden>
+      <p></p>
+      <button id="retry" type="button"></button>
+    </section>
+  </main>
+</body>
+</html>

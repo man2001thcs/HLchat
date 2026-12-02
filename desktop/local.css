@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light dark;
+  font: 1rem system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  padding: 1.5rem;
+  min-height: 75vh;
+  display: grid;
+  place-items: center;
+}
+main { width: min(100%, 30rem); }
+h1 { font-size: 1.5rem; }
+label { display: block; }
+input, button { font: inherit; padding: .5rem .75rem; }
+input { box-sizing: border-box; width: 100%; margin-block: .5rem; }
+.actions { display: flex; gap: .5rem; }
+#error { color: light-dark(#a40e26, #ff9cae); }

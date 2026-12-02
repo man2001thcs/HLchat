@@ -1,0 +1,17 @@
+{
+  "name": "hlchat",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0 <23"
+  },
+  "workspaces": [
+    "server",
+    "web",
+    "desktop"
+  ],
+  "scripts": {
+    "test": "npm test -w server -w web",
+    "typecheck": "npm run typecheck --workspaces",
+    "build": "npm run build -w server -w web"
+  }
+}

@@ -34,6 +34,8 @@
 - Mỗi hàng: avatar 44 px · tên (đậm khi chưa đọc) · xem trước 1 dòng (icon cho ảnh / thoại / cuộc gọi) · giờ · badge số chưa đọc màu nhấn · ghim / tắt tiếng icon nhỏ.
   Hàng đang chọn nền nhấn nhạt + vạch trái. Trạng thái trống có minh họa icon + nút "Bắt đầu trò chuyện".
 
+- **Thanh chia kéo được** (03/12): ranh giữa cột danh sách và khung tin trên máy tính kéo thả đổi độ rộng (16–36 rem, lưu theo người dùng, nhấp đúp về mặc định, dùng được bằng bàn phím).
+
 ### 2.4 Khung hội thoại
 - Đầu khung: avatar + tên + dòng phụ (thành viên / trực tuyến / "Trò chuyện riêng"), icon gọi thoại / video / tìm / thông tin là nút tròn 40 px; trên điện thoại có nút ← quay lại danh sách.
 - Tin nhắn: bong bóng của mình màu nhấn chữ trắng, người khác `slate-100`; nhóm tin liên tiếp cùng người (chỉ hiện avatar / tên ở tin đầu), giờ + ✓✓ nhỏ trong bong bóng;

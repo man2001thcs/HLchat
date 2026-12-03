@@ -394,6 +394,18 @@ async fn sync_user(app: &State, data: &Value) -> Result {
     sqlx::query("SELECT pg_advisory_xact_lock(480200,2)")
         .execute(&mut *tx)
         .await?;
+    if !inactive {
+        oauth::insert_erp_account(
+            &mut tx,
+            erp,
+            name.unwrap_or("ERP user"),
+            key,
+            dept,
+            "member",
+            "active",
+        )
+        .await?;
+    }
     let row: Option<Value>=sqlx::query_scalar("UPDATE chat_accounts SET display_name=COALESCE($2,display_name),
         department_key=CASE WHEN $3 THEN $4 ELSE department_key END,department_name=CASE WHEN $5 THEN $6 ELSE department_name END,
         status=CASE WHEN $7 THEN 'locked' WHEN lock_source='erp' THEN 'active' ELSE status END,

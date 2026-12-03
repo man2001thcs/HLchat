@@ -70,6 +70,33 @@ fn verify(token: &str, keys: &[Value], issuer: &str, nonce: &str, now: i64) -> R
     Ok(claims)
 }
 
+pub(crate) async fn insert_erp_account(
+    db: &mut PgConnection,
+    erp: &str,
+    name: &str,
+    department_key: Option<&str>,
+    department_name: Option<&str>,
+    role: &str,
+    status: &str,
+) -> Result<Option<Value>> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO chat_accounts
+        (id,erp_user_id,display_name,department_key,department_name,role,status,lock_source)
+        VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='locked' THEN 'erp' END)
+        ON CONFLICT(erp_user_id) DO NOTHING
+        RETURNING to_jsonb(chat_accounts)",
+    )
+    .bind(id())
+    .bind(erp)
+    .bind(name)
+    .bind(department_key)
+    .bind(department_name)
+    .bind(role)
+    .bind(status)
+    .fetch_optional(db)
+    .await?)
+}
+
 pub async fn sync_department(
     db: &mut PgConnection,
     user: &str,
@@ -164,7 +191,8 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
     ])
     .map_err(|_| INTERNAL)?;
     let response = client
-        .post(format!("{issuer}/api/oauth/token"))
+        // Trên VM, gọi ERP qua mạng nội bộ (ERP_OAUTH_TOKEN_URL); `issuer` chỉ dùng để kiểm claim `iss`.
+        .post(read("ERP_OAUTH_TOKEN_URL").unwrap_or_else(|| format!("{issuer}/api/oauth/token")))
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form)
         .send()
@@ -213,17 +241,47 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
         .execute(&mut *tx)
         .await?;
     let nonempty = |key: &str| claims[key].as_str().filter(|s| !s.is_empty());
-    let account: Value = sqlx::query_scalar("INSERT INTO chat_accounts
-        (id,erp_user_id,display_name,department_key,department_name,role,status,lock_source)
-        VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='locked' THEN 'erp' END)
-        ON CONFLICT(erp_user_id) DO UPDATE SET display_name=EXCLUDED.display_name,department_key=EXCLUDED.department_key,
-        department_name=EXCLUDED.department_name,role=EXCLUDED.role,
-        status=CASE WHEN EXCLUDED.status='locked' THEN 'locked' ELSE chat_accounts.status END,
-        lock_source=CASE WHEN EXCLUDED.status='locked' AND chat_accounts.status<>'locked' THEN 'erp' ELSE chat_accounts.lock_source END
-        RETURNING to_jsonb(chat_accounts)")
-        .bind(id()).bind(nonempty("sub")).bind(claims["name"].as_str()).bind(nonempty("department_key")).bind(nonempty("department_name"))
-        .bind(if claims["is_admin"] == true {"admin"} else {"member"}).bind(if claims["status"] == "active" {"active"} else {"locked"})
-        .fetch_one(&mut *tx).await?;
+    let erp = nonempty("sub").ok_or(AUTH)?;
+    let name = claims["name"].as_str().ok_or(AUTH)?;
+    let department_key = nonempty("department_key");
+    let department_name = nonempty("department_name");
+    let role = if claims["is_admin"] == true {
+        "admin"
+    } else {
+        "member"
+    };
+    let locked = claims["status"] == "inactive";
+    let status = if locked { "locked" } else { "active" };
+    let account = match insert_erp_account(
+        &mut tx,
+        erp,
+        name,
+        department_key,
+        department_name,
+        role,
+        status,
+    )
+    .await?
+    {
+        Some(account) => account,
+        None => {
+            sqlx::query_scalar(
+                "UPDATE chat_accounts SET display_name=$2,department_key=$3,
+            department_name=$4,role=$5,
+            status=CASE WHEN $6 THEN 'locked' ELSE status END,
+            lock_source=CASE WHEN $6 AND status<>'locked' THEN 'erp' ELSE lock_source END
+            WHERE erp_user_id=$1 RETURNING to_jsonb(chat_accounts)",
+            )
+            .bind(erp)
+            .bind(name)
+            .bind(department_key)
+            .bind(department_name)
+            .bind(role)
+            .bind(locked)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+    };
     let user = account["id"].as_str().ok_or(INTERNAL)?;
     let locked = account["status"] == "locked";
     if locked {

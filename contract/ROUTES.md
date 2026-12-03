@@ -160,8 +160,8 @@ Mỗi lệnh trong bảng có một dòng cho GET và POST. Ca từ chối của
 | `POST /bot<token>/answerCallbackQuery` | R2 · K + token sai |  |
 | `GET /bot<token>/sendSticker` | R2 · V + token sai | Dùng pack hoạt động tạo qua API |
 | `POST /bot<token>/sendSticker` | R2 · V + token sai | Dùng pack hoạt động tạo qua API |
-| `GET /bot<token>/erpSyncUser` | R2 · U + token sai |  |
-| `POST /bot<token>/erpSyncUser` | R2 · U + token sai |  |
+| `GET /bot<token>/erpSyncUser` | R2 · U + token sai | Phản hồi thành công `{"ok":true,"result":true}` |
+| `POST /bot<token>/erpSyncUser` | R2 · U, W + token sai | Tạo tài khoản khi active, đồng bộ lại giữ nguyên ID, inactive chưa có thì bỏ qua. Phản hồi `{"ok":true,"result":true}` |
 | `GET /bot<token>/erpSyncDepartments` | R2 · U + token sai |  |
 | `POST /bot<token>/erpSyncDepartments` | R2 · U + token sai |  |
 | `GET /bot<token>/erpSendToUser` | R2 · U + token sai |  |
@@ -218,3 +218,4 @@ Node dùng lại `chat` làm tín hiệu tải lại cho nhiều thay đổi. G�
 | T | [r3-features](tests/r3-features.test.mjs) | Local GIF attachment validation and settings with Tenor disabled |
 | U | [r2-integrations](tests/r2-integrations.test.mjs) | ERP-prefixed methods require trusted_erp and bot send flood returns 429 |
 | V | [r2-integrations](tests/r2-integrations.test.mjs) | GET and POST Bot API sendSticker deliver an active sticker to a group |
+| W | [r2-integrations](tests/r2-integrations.test.mjs) | ERP provisioning, tìm kiếm danh bạ và OAuth dùng cùng tài khoản khi đăng nhập sau hoặc đồng thời |

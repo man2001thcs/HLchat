@@ -246,6 +246,61 @@ for (const verb of ['POST', 'GET']) {
 
 }
 
+test('erpSyncUser provisions one searchable account before the first ERP OAuth login', async () => {
+  const bot = await createBot('provision_erp_bot', { trusted_erp: true });
+  const sub = randomUUID();
+  const inactiveSub = randomUUID();
+  const name = 'ERP provisioned ' + sub;
+  const department = { department_key: 'provision-' + sub, department_name: 'ERP Provisioning' };
+  const sync = async (erp_user_id, status, fields = {}) => {
+    const response = await botClient('POST')(bot, 'erpSyncUser', { erp_user_id, status, ...fields });
+    assert.deepEqual(response, { ok: true, result: true });
+  };
+  const accountsFor = async erpId => {
+    const { accounts } = await request('GET', '/admin/accounts', { token: owner });
+    return accounts.filter(account => account.erp_user_id === erpId);
+  };
+
+  await sync(inactiveSub, 'inactive');
+  assert.deepEqual(await accountsFor(inactiveSub), []);
+  await sync(inactiveSub, 'active');
+  const activated = await accountsFor(inactiveSub);
+  assert.equal(activated.length, 1);
+  assert.equal(activated[0].display_name, 'ERP user');
+
+  await sync(sub, 'active', { name, ...department });
+  const provisioned = await accountsFor(sub);
+  assert.equal(provisioned.length, 1);
+  const [account] = provisioned;
+  assert.equal(account.display_name, name);
+  assert.equal(account.status, 'active');
+  assert.equal(account.role, 'member');
+  assert.equal(account.phone, null);
+  assert.equal(account.has_password, false);
+  assert.equal(account.department_key, department.department_key);
+  assert.equal(account.department_name, department.department_name);
+
+  await sync(sub, 'active');
+  assert.deepEqual((await accountsFor(sub)).map(row => row.id), [account.id]);
+  const { users } = await request('GET', '/users?q=' + encodeURIComponent(name), { token: peer });
+  assert.deepEqual(users.map(user => user.id), [account.id]);
+
+  const token = await admin({ sub, name, ...department, is_admin: true });
+  assert.equal(token.accountId, account.id);
+  const linked = await accountsFor(sub);
+  assert.deepEqual(linked.map(row => row.id), [account.id]);
+  assert.equal(linked[0].role, 'admin');
+
+  const racingSub = randomUUID();
+  const [, racingToken] = await Promise.all([
+    sync(racingSub, 'active'),
+    admin({ sub: racingSub, is_admin: true }),
+  ]);
+  const racingAccounts = await accountsFor(racingSub);
+  assert.deepEqual(racingAccounts.map(row => row.id), [racingToken.accountId]);
+  assert.equal(racingAccounts[0].role, 'admin');
+});
+
 test('GET and POST Bot API sendSticker deliver an active sticker to a group', async t => {
   const { id: pack } = await request('POST', '/admin/sticker-packs', {
     token: owner, body: { title: 'Bot API sticker fixture' }, expect: { id: 'string' },

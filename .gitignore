@@ -6,5 +6,5 @@ dist/
 *.log
 *.tsbuildinfo
 coverage/
-server/public/uploads/
+server-rs/public/uploads/
 server-rs/target/

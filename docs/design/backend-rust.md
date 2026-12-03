@@ -51,7 +51,7 @@
 | R1 | env, health, schema, đăng nhập SĐT / kích hoạt / refresh / đăng xuất, phiên, `/me`, hội thoại, tin, đọc, tìm, gõ, WS lõi, tệp (local + S3, luồng), rate limit, lưu trữ (đọc / ghi luồng gzip), tài khoản Admin | Nhóm test R1 đạt trên Rust |
 | R2 | gọi + ICE (TURN REST), Bot API + webhook (ghim IP) + bot ERP (`erp*`), OAuth ERP (id_token ES256 / JWKS), Web Push | Nhóm test R2 đạt |
 | R3 | D (cảm xúc, sticker, GIF / Tenor proxy), F1 (§2.6), F2 (§2.7: Turnstile, passkey, CIDR, thiết bị, khóa, nhật ký) | 100 % test hợp đồng đạt |
-| Đổi bản | image `hlchat-server` build từ Rust; đo RAM trên VM test; xóa `server/` Node | Người dùng duyệt sau khi thử trên VM |
+| Đổi bản | image `hlchat-server` build từ Rust; đo RAM trên VM test; xóa `server/` Node | **Xong 03/12**: VM test chạy Rust (24 MiB), hợp đồng mở rộng 171 ca / 149 route đạt cả Node & Rust → xóa `server/`, test hợp đồng chỉ chạy Rust + so `schema.snapshot.sql` |
 
 ### 2.4 Triển khai
 

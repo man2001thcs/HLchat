@@ -7,4 +7,5 @@
 **/.env
 **/.env.*
 **/*.log
-server/public/uploads
+server-rs/public/uploads
+server-rs/target

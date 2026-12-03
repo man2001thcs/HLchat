@@ -5,16 +5,15 @@
     "node": ">=22.12.0 <23"
   },
   "workspaces": [
-    "server",
     "web",
     "desktop",
     "contract"
   ],
   "scripts": {
-    "test": "npm test -w server -w web",
-    "typecheck": "npm run typecheck --workspaces",
-    "build": "npm run build -w server -w web",
-    "contract:node": "node contract/run.mjs --target node",
-    "contract:rust": "node contract/run.mjs --target rust"
+    "test": "npm test -w web && cargo test --manifest-path server-rs/Cargo.toml",
+    "typecheck": "npm run typecheck -w web -w desktop",
+    "build": "npm run build -w web",
+    "contract:rust": "node contract/run.mjs --target rust",
+    "contract": "node contract/run.mjs --target rust"
   }
 }

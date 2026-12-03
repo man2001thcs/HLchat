@@ -1,5 +1,5 @@
--- R1 runs before ERP OAuth exists on Rust. Seed the first Admin's activation
--- and department, then activate the account and create other users via HTTP.
+-- Seed the first Admin's activation and department for R1. The tests then
+-- activate the account and create other users via HTTP.
 -- The API cannot import a historical gzip archive or backdate a live message.
 WITH account AS (
   INSERT INTO chat_accounts(id, phone, display_name, role, department_key, department_name)

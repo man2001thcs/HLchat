@@ -1,10 +1,11 @@
 # Hợp đồng HTTP và WebSocket của HLchat
 
-Chạy từ thư mục gốc với Node 22, các workspace đã được cài qua `npm install`, và PostgreSQL test cục bộ đã khởi động. Tài khoản trong URL phải có quyền tạo database và sở hữu database được tạo.
+Chạy từ thư mục gốc với Node 22, Rust, các workspace đã được cài qua `npm install` và PostgreSQL test cục bộ đã khởi động. Tài khoản trong URL phải có quyền tạo database và sở hữu database được tạo.
 
 ```sh
 export CONTRACT_ADMIN_DATABASE_URL='postgres://USER:PASS@HOST:PORT/postgres'
-npm run contract:node -- --group all
+cargo build --release --manifest-path server-rs/Cargo.toml
+npm run contract
 npm run contract:rust -- --group r1
 ```
 
@@ -19,17 +20,15 @@ npm run contract:rust -- --group r1
 
 Runner chờ `/readyz`, truyền `CONTRACT_BASE_URL` cho các test và dọn tiến trình, database cùng thư mục tạm sau lượt chạy. JWT chat, ký link, TURN và VAPID dùng khóa ngẫu nhiên sinh trong bộ nhớ. ERP token/JWKS chạy bằng HTTP tại loopback. S3, Turnstile và Tenor tắt theo mặc định.
 
-R1 cần chạy trước khi Rust có OAuth. `seed.sql` chuẩn bị bộ phận, Admin đầu tiên cùng mã kích hoạt, một tệp gzip lịch sử có checksum và một tin nhắn đã qua hạn sửa. API local không có thao tác xây dựng các trạng thái này. R1 kích hoạt Admin và tạo các tài khoản khác qua HTTP. R2 và R3 đăng nhập Admin qua OAuth ERP giả lập và tạo mã kích hoạt qua API Admin. Lượt dump schema khởi động trên database trống mà không chạy seed.
+`seed.sql` chuẩn bị bộ phận, Admin đầu tiên cùng mã kích hoạt, một tệp gzip lịch sử có checksum và một tin nhắn đã qua hạn sửa. API local không có thao tác xây dựng các trạng thái này. R1 kích hoạt Admin và tạo các tài khoản khác qua HTTP. R2 và R3 đăng nhập Admin qua OAuth ERP giả lập và tạo mã kích hoạt qua API Admin. Lượt dump schema khởi động trên database trống mà không chạy seed.
 
 ## So sánh schema
 
 ```sh
-node contract/schema-dump.mjs --target node > /tmp/hlchat-node.sql
-node contract/schema-dump.mjs --target rust > /tmp/hlchat-rust.sql
-node contract/schema-dump.mjs --compare /tmp/hlchat-node.sql /tmp/hlchat-rust.sql
+node contract/schema-dump.mjs --check
 ```
 
-Dump chuẩn bỏ owner, ACL, comment và khóa ngẫu nhiên của `pg_dump`. Nếu thiếu `pg_dump` hoặc phiên bản không tương thích, script chuyển sang xuất các định nghĩa từ catalog theo thứ tự ổn định. Khi dùng catalog để so sánh, chạy cả hai target với `--catalog`. Đầu ra catalog là JSON Lines và lệnh so sánh dùng cùng cách.
+Lệnh khởi động Rust trên database tạm và so bản dump với [snapshot SQL](schema.snapshot.sql). Dùng `pg_dump` 18 và PostgreSQL test 18 để tái tạo định dạng của snapshot. Dump chuẩn bỏ owner, ACL, comment và khóa ngẫu nhiên của `pg_dump`. Khi chủ động cập nhật DDL, xuất bản dump mới bằng `node contract/schema-dump.mjs`, xem diff với snapshot rồi cập nhật snapshot. Tùy chọn `--catalog` xuất định nghĩa dưới dạng JSON Lines để kiểm tra catalog.
 
 ## Thêm ca kiểm thử
 

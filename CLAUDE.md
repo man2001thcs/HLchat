@@ -1,7 +1,7 @@
 # HLchat – quy ước làm việc
 
 Ứng dụng chat của Hoa Lâm / NBC Pacific, tách từ ERP (`TNHH-MTV-NPC-PACIFIC-INGREDIENT-MANAGEMENT`) ngày 02/12/2026.
-Workspace npm: `server/` (backend chat, đang là Node 22 + Express + PostgreSQL; **chốt chuyển sang Rust** – xem dưới),
+Backend chat: `server-rs/` (Rust – axum + sqlx; bản Node `server/` đã xóa 03/12/2026, xem git trước commit xóa). Workspace npm:
 `web/` (React 19 + Vite + Tailwind 4, app `/chat-app/`, PWA), `desktop/` (Electron), `deploy/` (init DB, coturn), `docs/` (thiết kế, sprint).
 
 ## Quan hệ với ERP – tích hợp, mỗi bên chạy độc lập
@@ -16,8 +16,8 @@ Workspace npm: `server/` (backend chat, đang là Node 22 + Express + PostgreSQL
 
 - Lý do: RAM VM 2,8 GB (Rust ~20 MB so với Node ~100 MB). axum + tokio, sqlx, redis, aws-sdk-s3, scrypt (giữ hash cũ – không argon2), web-push. Thiết kế chi tiết: [docs/design/backend-rust.md](docs/design/backend-rust.md).
 - **Giữ nguyên hợp đồng**: API `/chat-api`, giao thức WebSocket, Bot API, schema DB → web / desktop / ERP không đổi.
-- Bản Node (ERP commit `7b336baf`, đủ job A–F) là **đặc tả tham chiếu**. Viết test hợp đồng HTTP / WS chạy vào cả 2 bản; Rust đạt hết mới đổi image và xóa bản Node.
-- Tính năng mới trong lúc chuyển: ghi thiết kế trước, làm ở bản Rust (không thêm vào bản Node trừ khi sửa lỗi).
+- **Đã chuyển xong 03/12/2026**: Rust đạt 171/171 ca `contract/` (149 route) như Node → xóa `server/` Node. Mọi sửa / tính năng backend chỉ làm ở `server-rs/`;
+  đổi hành vi API → sửa `contract/` (và `contract/schema.snapshot.sql` khi đổi schema) cùng lúc. Chạy: `npm run contract`, `cargo test`, `cargo clippy -- -D warnings`.
 - Không giữ cả tệp trong RAM (luồng / đĩa tạm), như `docs/design/chat-dot-2-doc-lap-goi-bot.md` §2.9.
 
 ## Quy trình bắt buộc: thiết kế trước – code sau (theo sprint)

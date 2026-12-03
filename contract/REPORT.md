@@ -1,6 +1,6 @@
-# Báo cáo hl-rust-r0b
+# Báo cáo hợp đồng HLchat
 
-Đối chiếu backend Node tham chiếu với Rust bằng HTTP và WebSocket trên PostgreSQL tạm. Bộ hợp đồng tăng từ 28 lên **171 ca**. Mỗi dòng trong [danh mục route](ROUTES.md) dẫn đến kịch bản tương ứng.
+Backend Node đã được xóa ngày **03/12/2026**. Mã nguồn và đặc tả tham chiếu Node nằm ở commit trước khi xóa (`2a054867e7cf08b03cfdb6c95a0823f465bfbd0e`). Rust giữ đủ **171 ca** HTTP và WebSocket trên PostgreSQL tạm. Mỗi dòng trong [danh mục route](ROUTES.md) dẫn đến kịch bản tương ứng.
 
 | Nhóm | Trước | Node | Rust |
 | --- | ---: | ---: | ---: |
@@ -32,16 +32,11 @@ Ca `setWebhook` kiểm lưu và đọc lại URL loopback cho phép, xóa và t�
 | --- | --- | --- |
 | `GET /chat-api/ws` | GET HTTP thường không mang token nhận phản hồi văn bản từ bộ nâng cấp WebSocket của Axum. Node đi qua middleware xác thực và trả 401 JSON với `CHAT_AUTH_INVALID`. | Khi request không mang header Upgrade, Rust đi qua xác thực HTTP. Kết nối WebSocket hợp lệ tiếp tục qua xác thực frame đầu. Ca R1 kiểm GET thường, hello khi upgrade thành công và close 4001 với token WS sai. |
 
-## Kiểm chứng cuối
+## Kiểm chứng sau khi xóa Node
 
 | Lệnh | Kết quả |
 | --- | --- |
-| `CARGO_HOME=/tmp/hl-r2-cargo cargo build --release` trong `server-rs/` | Đạt |
-| `CARGO_HOME=/tmp/hl-r2-cargo cargo clippy -- -D warnings` trong `server-rs/` | Đạt |
-| `CARGO_HOME=/tmp/hl-r2-cargo CARGO_PROFILE_TEST_DEBUG=0 cargo test` trong `server-rs/` | 17/17 |
-| `npm run contract:node -- --group all` | 171/171 |
-| `npm run contract:rust -- --group all` | 171/171 |
-| `node contract/schema-dump.mjs --compare /tmp/hl-r0b-node.sql /tmp/hl-r0b-rust.sql` | `Schemas match` |
-| `git diff --check` | Đạt |
+| `npm run contract` | 171/171 |
+| `node contract/schema-dump.mjs --check` | Khớp `schema.snapshot.sql` |
 
-SHA-256 của cả hai schema dump chuẩn hóa là `56cd1f5bd79697731ef6320af85486560117cbb2630f57107e08e54d9ac4da25`. Node và Rust dùng các database do runner tạo qua `CONTRACT_ADMIN_DATABASE_URL` trên PostgreSQL test loopback. Không có commit.
+Snapshot được dump từ Rust trên PostgreSQL 18 và so từng byte với bản dump Node đã đối chiếu trước khi xóa backend. SHA-256 của snapshot là `56cd1f5bd79697731ef6320af85486560117cbb2630f57107e08e54d9ac4da25`.

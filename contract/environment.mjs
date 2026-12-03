@@ -105,7 +105,7 @@ function adminUrl() {
   return url;
 }
 
-export async function withServer(target, task, { schemaOnly = false } = {}) {
+export async function withServer(task, { schemaOnly = false } = {}) {
   const url = adminUrl();
   const name = 'hlchat_contract_' + Date.now() + '_' + randomBytes(6).toString('hex');
   const admin = new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 5000 });
@@ -140,7 +140,7 @@ export async function withServer(target, task, { schemaOnly = false } = {}) {
     const jwtSecret = secret();
     const serverEnv = {
       PATH: process.env.PATH,
-      NODE_ENV: 'production', PORT: String(port), TRUST_PROXY: '1',
+      NODE_ENV: 'production', PORT: String(port), TRUST_PROXY: 'loopback',
       CHAT_DATABASE_URL: url.href, CHAT_PUBLIC_URL: base, CHAT_JWT_SECRET: jwtSecret,
       UPLOAD_TMP_DIR: join(directory, 'incoming'),
       ERP_OAUTH_ISSUER: mock.issuer, ERP_OAUTH_JWKS_URL: mock.issuer + '/api/oauth/jwks',
@@ -151,11 +151,9 @@ export async function withServer(target, task, { schemaOnly = false } = {}) {
       REDIS_URL: redis,
       CHAT_BOT_WEBHOOK_ALLOW: '127.0.0.1',
     };
-    const command = target === 'node'
-      ? [process.execPath, ['--import', join(root, 'node_modules/tsx/dist/loader.mjs'), join(root, 'server/src/main.ts')]]
-      : process.env.CONTRACT_SERVER_CMD
-        ? ['/bin/sh', ['-c', process.env.CONTRACT_SERVER_CMD]]
-        : [join(root, 'server-rs/target/release/hlchat-server'), []];
+    const command = process.env.CONTRACT_SERVER_CMD
+      ? ['/bin/sh', ['-c', process.env.CONTRACT_SERVER_CMD]]
+      : [join(root, 'server-rs/target/release/hlchat-server'), []];
     server = launch(...command, { cwd: directory, env: serverEnv, stdio: ['ignore', schemaOnly ? process.stderr : 'inherit', 'inherit'] });
     const deadline = Date.now() + 30_000;
     while (true) {

@@ -74,29 +74,30 @@ async function dump(database, catalog) {
     },
   });
   if (result.status === 0) return normalize(result.stdout);
-  if (result.error?.code === 'ENOENT' || /server version mismatch|aborting because of server version/i.test(result.stderr ?? '')) {
-    console.error('Using pg_catalog because pg_dump is missing or incompatible');
-    return dumpCatalog(database);
-  }
   throw new Error('pg_dump failed: ' + (result.error?.code ?? result.status));
 }
 
 try {
-  if (process.argv[2] === '--compare' && process.argv.length === 5) {
-    const [left, right] = await Promise.all(process.argv.slice(3).map(file => readFile(file, 'utf8')));
-    const a = normalize(left).split('\n');
-    const b = normalize(right).split('\n');
-    const changed = Array.from({ length: Math.max(a.length, b.length) }, (_, index) => index).find(i => a[i] !== b[i]);
-    assert.equal(changed, undefined, 'Schema difference at normalized line ' + (changed + 1));
-    console.log('Schemas match');
+  const { values: { target, catalog, check } } = parseArgs({
+    options: {
+      target: { type: 'string', default: 'rust' },
+      catalog: { type: 'boolean' },
+      check: { type: 'boolean' },
+    },
+  });
+  if (target !== 'rust' || (catalog && check)) {
+    throw new Error('Usage: node contract/schema-dump.mjs [--target rust] [--catalog | --check]');
+  }
+  const schema = await withServer(({ database }) => dump(database, catalog), { schemaOnly: true });
+  if (check) {
+    const snapshot = await readFile(new URL('./schema.snapshot.sql', import.meta.url), 'utf8');
+    const expected = normalize(snapshot).split('\n');
+    const actual = schema.split('\n');
+    const changed = Array.from({ length: Math.max(expected.length, actual.length) }, (_, index) => index)
+      .find(i => expected[i] !== actual[i]);
+    assert.equal(changed, undefined, 'Schema differs from schema.snapshot.sql at normalized line ' + (changed + 1));
+    console.log('Schema matches schema.snapshot.sql');
   } else {
-    const { values: { target, catalog } } = parseArgs({
-      options: { target: { type: 'string' }, catalog: { type: 'boolean' } },
-    });
-    if (!['node', 'rust'].includes(target)) {
-      throw new Error('Usage: schema-dump.mjs --target node|rust [--catalog] or --compare a.sql b.sql');
-    }
-    const schema = await withServer(target, ({ database }) => dump(database, catalog), { schemaOnly: true });
     process.stdout.write(schema);
   }
 } catch (error) {

@@ -6,15 +6,15 @@ import { seedPreview, seedR1 } from './seed.mjs';
 
 try {
   const { values: { target, group } } = parseArgs({
-    options: { target: { type: 'string' }, group: { type: 'string', default: 'all' } },
+    options: { target: { type: 'string', default: 'rust' }, group: { type: 'string', default: 'all' } },
   });
-  if (!['node', 'rust'].includes(target) || !['r1', 'r2', 'r3', 'all'].includes(group)) {
-    throw new Error('Usage: node contract/run.mjs --target node|rust [--group r1|r2|r3|all]');
+  if (target !== 'rust' || !['r1', 'r2', 'r3', 'all'].includes(group)) {
+    throw new Error('Usage: node contract/run.mjs [--target rust] [--group r1|r2|r3|all]');
   }
   const directory = join(root, 'contract/tests');
   const groups = group === 'all' ? ['r1', 'r2', 'r3'] : [group];
   const entries = (await readdir(directory)).sort();
-  process.exitCode = await withServer(target, async ({ testEnv, signal, database, directory: storage, withoutDatabase }) => {
+  process.exitCode = await withServer(async ({ testEnv, signal, database, directory: storage, withoutDatabase }) => {
     if (groups.includes('r1')) testEnv.CONTRACT_R1_FIXTURE = await seedR1(database, storage, testEnv.CONTRACT_JWT_SECRET);
     if (groups.includes('r3')) testEnv.CONTRACT_PREVIEW_URL = await seedPreview(database);
     let status = 0;

@@ -4,9 +4,7 @@ services:
   chat-db-init:
     build:
       context: ..
-      dockerfile: server/Dockerfile
-    image: hlchat-server:local
-    command: ["node", "/app/deploy/init-chat-db.mjs"]
+      dockerfile: deploy/init-chat-db.Dockerfile
     environment:
       CHAT_DATABASE_URL: ${CHAT_DATABASE_URL:?Set CHAT_DATABASE_URL}
     depends_on:
@@ -16,8 +14,8 @@ services:
 
   hlchat-server:
     build:
-      context: ..
-      dockerfile: server/Dockerfile
+      context: ../server-rs
+      dockerfile: Dockerfile
     image: hlchat-server:local
     restart: unless-stopped
     env_file: .env
@@ -25,7 +23,7 @@ services:
       NODE_ENV: production
       PORT: 17656
     volumes:
-      - uploads:/app/server/public/uploads
+      - uploads:/app/public/uploads
     depends_on:
       chat-db-init:
         condition: service_completed_successfully

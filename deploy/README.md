@@ -20,3 +20,30 @@ Coturn dùng mạng host trên máy Linux. Với cuộc gọi ngoài LAN, cấu 
 - Đặt `ERP_OAUTH_ISSUER` bằng issuer chính xác và `ERP_OAUTH_JWKS_URL` nếu endpoint JWKS khác `<issuer>/api/oauth/jwks`. Thêm callback chính xác `https://<host>/chat/oauth-callback` vào `CHAT_OAUTH_REDIRECT_URIS` phía ERP cho client `npc-chat`.
 - Web mặc định mở OAuth cùng origin. Web độc lập khác origin có thể dùng `VITE_ERP_URL` lúc build hoặc đặt `{"erpUrl":"https://erp.example.org"}` trong `/chat-app/config.json` bằng bind mount vào `/usr/share/nginx/html/chat-app/config.json`. Cấu hình runtime ưu tiên hơn biến build. Iframe và Electron dùng đường OAuth cùng origin theo hợp đồng gốc. Electron đăng nhập ERP qua máy chủ có tuyến OAuth cùng origin.
 - Iframe dùng `/chat-app/?embed=erp` cùng origin với ERP và giữ `allow="camera; microphone; fullscreen; clipboard-write"`. Tích hợp thông báo và đồng bộ nhân sự gọi Bot API dưới `/chat-api/`. Giữ token ngoài URL được ghi log khi vận hành gateway.
+
+## Deploy lên VM test
+
+Đặt `VM_HOST`, `VM_USER`, `VM_PASSWORD` và `VM_DEPLOY_FOLDER` trong môi trường hoặc trên bốn dòng gán riêng trong `~/.bashrc`. `VM_DEPLOY_FOLDER` trỏ tới thư mục ERP trên VM, nơi có `.env.images` và `deploy/compose/deploy-images.sh` hỗ trợ cả `chat-image` và `chat-web-image`. Compose ERP cần có biến `CHAT_IMAGE`, `CHAT_WEB_IMAGE`, cùng gateway chuyển API sang backend chat và hai tuyến web sang image web.
+
+```bash
+./deploy/deploy-test-vm.sh
+./deploy/deploy-test-vm.sh -t test-20261203-1530
+./deploy/deploy-test-vm.sh --build-only
+```
+
+Script chạy `cargo test` và `npm test -w web` trước khi build. Dùng `--skip-check` để bỏ qua hai bước này. Tag mặc định là `test-YYYYMMDD-HHMM`. Đặt `HLCHAT_SERVER_REPO` và `HLCHAT_WEB_REPO` để đổi tên repo image. Script dùng SSH_ASKPASS cho mật khẩu SSH và bỏ qua upload khi ID của image cùng tag trên VM khớp ID cục bộ. `--build-only` chạy quy trình cục bộ. **Server mới tự chạy DDL trên `npc_chat`.**
+
+```mermaid
+flowchart LR
+  Build[deploy-test-vm.sh] --> Server[hlchat-server]
+  Build --> Web[hlchat-web]
+  Server -->|docker save/load| ServerDeploy[ERP chat-image]
+  Web -->|docker save/load| WebDeploy[ERP chat-web-image]
+  ServerDeploy -->|CHAT_IMAGE| Backend[ERP backend-chat]
+  WebDeploy -->|CHAT_WEB_IMAGE| Frontend[ERP chat-web]
+  Gateway[Gateway ERP] -->|/chat-api/| Backend
+  Gateway -->|/chat-app/ và /chat/oauth-callback| Frontend
+  Build -->|kiểm tra /readyz| Backend
+```
+
+Image web chạy Nginx không root và nghe cổng 80 bên trong container. Docker cần cho phép user không root bind cổng này qua `net.ipv4.ip_unprivileged_port_start` (mặc định với mạng container Docker).

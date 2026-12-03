@@ -47,3 +47,7 @@ npm run build
 `npm test` chạy cả web và Rust. Sau khi build Rust bản release và thiết lập `CONTRACT_ADMIN_DATABASE_URL` cho PostgreSQL tạm, chạy `npm run contract`. Xem [cách chạy contract và so schema](contract/README.md).
 
 ERP tích hợp qua OAuth2, Bot API và iframe cùng origin. Xem cấu hình TLS, gateway và callback trong [hướng dẫn triển khai](deploy/README.md).
+
+## Deploy lên VM test
+
+Chạy `./deploy/deploy-test-vm.sh` để kiểm tra, build và chuyển hai image HLchat sang VM, cập nhật `CHAT_IMAGE` và `CHAT_WEB_IMAGE` qua Compose ERP, rồi chờ chat `/readyz`. Dùng `--build-only` để kiểm tra và build cục bộ. **Server mới tự chạy DDL trên `npc_chat`.** Xem [cấu hình VM và đồ thị phụ thuộc Compose ERP](deploy/README.md#deploy-lên-vm-test).

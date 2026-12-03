@@ -57,6 +57,12 @@
 
 - Dockerfile nhiều tầng: `rust:1-slim` build (`--release`, `lto = "thin"`, `strip`) → `debian:stable-slim` hoặc `gcr.io/distroless/cc` chạy, user không root, healthcheck `/readyz`.
 - Cùng biến môi trường, cùng cổng (17656), cùng tên service → gateway ERP / compose không đổi.
+- **Image gọn (03/12)**: ffmpeg chỉ dùng kiểm / giải mã tin thoại (webm-opus, m4a-aac → PCM 8 kHz đo độ dài, sóng âm) → build ffmpeg tối giản trong tầng riêng
+  (`--disable-everything`, chỉ demuxer matroska / mov, decoder opus / aac, filter aresample, protocol file, encoder / muxer đầu ra đang dùng) thay gói `ffmpeg` của Debian (453 MB).
+- **Web riêng**: image `hlchat-web` (nginx, `web/Dockerfile`) phục vụ `/chat-app/` và `/chat/oauth-callback`; ERP không còn build app chat.
+- **Deploy test VM** (`deploy/deploy-test-vm.sh`, cùng cách ERP: thông tin VM từ `VM_*` trong `~/.bashrc`, mật khẩu qua SSH_ASKPASS): build `hlchat-server` + `hlchat-web`
+  tag `test-YYYYMMDD-HHMM` → `docker save | gzip | ssh docker load` (bỏ qua image VM đã có) → đặt `CHAT_IMAGE` / `CHAT_WEB_IMAGE` trong `.env.images` của compose ERP trên VM
+  → `deploy-images.sh chat-image` / `chat-web-image` (chỉ tạo lại 2 service chat) → chờ `/readyz`. Nhắc: server mới tự chạy DDL trên `npc_chat`.
 
 ## 3. Luồng nghiệp vụ – Flowchart
 

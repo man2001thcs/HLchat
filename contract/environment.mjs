@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
+import { png } from './helpers.mjs';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const secret = () => randomBytes(32).toString('base64url');
@@ -23,9 +24,26 @@ async function mockErp() {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const wrong = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
   const tickets = new Map();
+  const avatarHits = new Map();
   const kid = secret();
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET' && req.url?.startsWith('/fixture/avatar/')) {
+      if (req.url.endsWith('/hits')) {
+        return res.end(JSON.stringify(avatarHits.get(req.url.slice(0, -5)) ?? 0));
+      }
+      avatarHits.set(req.url, (avatarHits.get(req.url) ?? 0) + 1);
+      if (req.url.endsWith('/missing')) return res.writeHead(404).end('{}');
+      if (req.url.endsWith('/redirect')) {
+        return res.writeHead(302, { Location: req.url.replace(/redirect$/, 'image') }).end();
+      }
+      if (req.url.endsWith('/invalid')) return res.end('Not an image');
+      if (req.url.endsWith('/oversize')) {
+        res.write(png);
+        return res.end(Buffer.alloc(2 * 1024 * 1024));
+      }
+      return res.writeHead(200, { 'Content-Type': 'image/png' }).end(png);
+    }
     if (req.method === 'GET' && req.url === '/api/oauth/jwks') {
       return res.end(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] }));
     }
@@ -40,24 +58,24 @@ async function mockErp() {
           params.get('grant_type') === 'authorization_code' &&
           params.get('code_verifier') === ticket.code_verifier &&
           params.get('redirect_uri') === ticket.redirect_uri) {
-        const { claims, badSignature, nonce } = ticket;
+        const { claims, badSignature, nonce, profile } = ticket;
         const input = encode({ alg: 'ES256', typ: 'JWT', kid }) + '.' + encode({
           ...claims, nonce, iss: issuer, aud: 'npc-chat', exp: Math.floor(Date.now() / 1000) + 60,
         });
         const signature = sign('sha256', Buffer.from(input), {
           key: badSignature ? wrong : privateKey, dsaEncoding: 'ieee-p1363',
         });
-        return res.end(JSON.stringify({ id_token: input + '.' + signature.toString('base64url') }));
+        return res.end(JSON.stringify({ id_token: input + '.' + signature.toString('base64url'), profile }));
       }
     }
     // Separate local control endpoint used by the HTTP test client to issue fixture codes.
     if (req.method === 'POST' && req.url === '/fixture') {
       let body = '';
       for await (const chunk of req) body += chunk;
-      const { claims, badSignature } = JSON.parse(body);
+      const { claims, badSignature, profile } = JSON.parse(body);
       const code = secret();
       const fields = { code, code_verifier: secret(), nonce: secret(), redirect_uri: issuer + '/callback' };
-      tickets.set(code, { ...fields, claims, badSignature });
+      tickets.set(code, { ...fields, claims, badSignature, profile });
       return res.end(JSON.stringify(fields));
     }
     res.writeHead(404).end('{}');

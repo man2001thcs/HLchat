@@ -1140,7 +1140,7 @@ pub async fn users(app: &State, query: &Value) -> Result {
         .trim();
     let offset = cursor(query, "offset")?.unwrap_or(0).min(i32::MAX as i64);
     let mut rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(row) FROM (SELECT u.id,u.display_name AS name,u.department_name AS department,
-        u.avatar_key AS avatar,(u.status='locked') AS retired,CASE WHEN u.privacy->'show_phone'='true'::jsonb AND u.phone_verified_at IS NOT NULL THEN u.phone END AS phone
+        u.avatar_key AS avatar,u.profile_source,u.job_title,(u.status='locked') AS retired,CASE WHEN u.privacy->'show_phone'='true'::jsonb AND u.phone_verified_at IS NOT NULL THEN u.phone END AS phone
         FROM chat_accounts u WHERE NOT u.is_bot AND u.status='active' AND (strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(COALESCE(u.department_name,'')),lower($1))>0)
         ORDER BY retired,u.display_name,u.id LIMIT $2 OFFSET $3) row")
         .bind(q).bind(limit(query)?).bind(offset).fetch_all(&app.db).await?;

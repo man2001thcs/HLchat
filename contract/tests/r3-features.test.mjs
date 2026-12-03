@@ -188,7 +188,7 @@ test('channel membership, directory, privacy, blocks and internal link previews'
   const profile = await request('GET', '/users/' + peer.accountId, {
     token: owner, expect: {
       id: 'string', name: 'string', department: null, avatar: null, phone: 'string',
-      blocked: 'boolean', callable: 'boolean',
+      blocked: 'boolean', callable: 'boolean', profile_source: 'string', job_title: null,
     },
   });
   assert.equal(profile.phone, peer.phone);

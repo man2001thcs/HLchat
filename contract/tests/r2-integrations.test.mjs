@@ -13,13 +13,87 @@ before(async () => {
 
 test('ERP OAuth verifies ES256 signatures with the issuer JWKS', async () => {
   await request('POST', '/auth/oauth', { body: await erp({}, true), status: 401, code: 'CHAT_AUTH_INVALID' });
-  const claims = { sub: randomUUID(), name: 'OAuth name', is_admin: false };
+  const claims = { sub: randomUUID(), name: 'OAuth name', is_admin: false, job_title: 'Claim title' };
   const token = await admin(claims);
   const again = await admin(claims);
   assert.equal(again.accountId, token.accountId);
   const me = await request('GET', '/me', { token });
   assert.equal(me.erp_user_id, claims.sub);
   assert.equal(me.role, 'member');
+  assert.equal(me.job_title, claims.job_title);
+});
+
+test('ERP OAuth imports a versioned avatar and makes ERP profile fields read-only', async () => {
+  const sub = randomUUID();
+  const claims = {
+    sub, name: 'ERP profile owner', department_key: sub, department_name: 'ERP department', is_admin: false,
+  };
+  const base = process.env.CONTRACT_ERP_FIXTURE_URL + '/fixture/avatar/' + sub;
+  const hits = async path => (await fetch(base + '/' + path + '/hits')).json();
+  const profile = { job_title: 'Engineer', avatar_url: base + '/image', avatar_version: 'v1' };
+  const token = await admin(claims, profile);
+  const read = () => request('GET', '/me', { token });
+  const me = await read();
+  assert.equal(me.display_name, claims.name);
+  assert.equal(me.department_name, claims.department_name);
+  assert.equal(me.job_title, profile.job_title);
+  assert.equal(me.profile_source, 'erp');
+  assert.ok(me.avatar_key.startsWith('chat/avatars/' + token.accountId + '/'));
+  assert.deepEqual(await request('GET', me.avatar_url, { binary: true }), png);
+  assert.equal(await hits('image'), 1);
+
+  const again = await admin({ ...claims, name: 'ERP renamed' }, profile);
+  assert.equal(again.accountId, token.accountId);
+  assert.equal(await hits('image'), 1);
+  assert.equal((await read()).display_name, 'ERP renamed');
+
+  for (const endpoint of ['missing', 'invalid', 'redirect', 'oversize']) {
+    await admin(claims, { ...profile, avatar_url: base + '/' + endpoint, avatar_version: 'v2' });
+    assert.equal(await hits(endpoint), 1);
+    assert.equal((await read()).avatar_key, me.avatar_key);
+  }
+  assert.equal(await hits('image'), 1);
+  await admin(claims, { ...profile, avatar_version: 'v2' });
+  assert.equal(await hits('image'), 2);
+  const replaced = await read();
+  assert.notEqual(replaced.avatar_key, me.avatar_key);
+  assert.deepEqual(await request('GET', replaced.avatar_url, { binary: true }), png);
+
+  for (const body of [
+    { display_name: 'Local name' }, { department_name: 'Local department' },
+    upload(png, 'avatar.png', 'image/png'),
+  ]) {
+    await request('PATCH', '/me', { token, body, status: 403, code: 'ERP_MANAGED' });
+  }
+  await request('PATCH', '/me', { token, body: { phone_callable: true } });
+  assert.equal((await read()).phone_callable, true);
+  const person = await request('GET', '/users/' + token.accountId, { token: peer });
+  assert.equal(person.job_title, profile.job_title);
+  assert.equal(person.profile_source, 'erp');
+  const { users } = await request('GET', '/users?q=ERP%20profile%20owner', { token: peer });
+  const entry = users.find(user => user.id === token.accountId);
+  assert.equal(entry.job_title, profile.job_title);
+  assert.equal(entry.profile_source, 'erp');
+
+  const chat = await request('PATCH', '/me', { token: peer, body: { display_name: 'Chat profile owner' } });
+  assert.equal(chat.display_name, 'Chat profile owner');
+  assert.equal(chat.profile_source, 'chat');
+
+  const bot = await createBot('contract_erp_profile_bot', { trusted_erp: true });
+  const sync = update => botClient('POST')(bot, 'erpSyncUser', {
+    erp_user_id: sub, status: 'active', name: 'ERP synced', job_title: 'Lead', ...update,
+  });
+  await sync({ avatar_url: base + '/missing', avatar_version: 'v3' });
+  assert.equal((await read()).avatar_key, replaced.avatar_key);
+  await sync({ avatar_url: null });
+  const synced = await read();
+  assert.equal(synced.display_name, 'ERP synced');
+  assert.equal(synced.job_title, 'Lead');
+  assert.equal(synced.avatar_key, null);
+  assert.equal(synced.avatar_url, null);
+  await sync({ avatar_url: profile.avatar_url, avatar_version: 'v2' });
+  assert.equal(await hits('image'), 3);
+  assert.deepEqual(await request('GET', (await read()).avatar_url, { binary: true }), png);
 });
 
 test('TURN REST credentials have the account username, expiry and HMAC-SHA1', async () => {

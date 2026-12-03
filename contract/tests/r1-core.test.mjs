@@ -45,7 +45,7 @@ test('profile, password changes and account administration', async () => {
   assert.deepEqual(shape({ ...profile, sessions: profile.sessions.slice(0, 1) }), {
     id: 'string', phone: 'string', pending_phone: null, phone_verified_at: 'string',
     phone_callable: 'boolean', display_name: 'string', avatar_key: null, department_key: null,
-    department_name: null, role: 'string', status: 'string', erp_user_id: null, last_seen_at: 'string',
+    department_name: null, job_title: null, profile_source: 'string', role: 'string', status: 'string', erp_user_id: null, last_seen_at: 'string',
     has_password: 'boolean', avatar_url: null,
     sessions: [{ id: 'string', device_label: null, expires_at: 'string', current: 'boolean' }],
   });

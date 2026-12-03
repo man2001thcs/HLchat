@@ -71,6 +71,14 @@ chia sẻ màn hình, mã hóa đầu-cuối tin nhắn, bot inline mode / payme
     (`first_party`) → ERP **không hiện màn đồng ý**, tự ghi `oauth_consents` lần đầu; client OAuth khác vẫn cần đồng ý.
     Đăng xuất ERP → `npc-erp:logout` → chat đăng xuất; đổi người dùng ERP → phiên chat cũ bị xóa (như hiện tại).
   - Tài khoản chỉ chat (SĐT, không ERP) vẫn giữ như dưới.
+- **Hồ sơ ERP + avatar cho tài khoản gắn ERP (W49-03-chat-ho-so-erp, 03/12)**: tài khoản chat có `erp_user_id` dùng **thông tin cơ bản của ERP**:
+  tên hiển thị, phòng ban, chức danh (`hr_employees.position` nếu có), SĐT công việc (claim `phone_number` như cũ), **avatar**. Không gửi dữ liệu khác (lương, CCCD, ngày sinh, địa chỉ…).
+  - Các trường này **theo ERP, chỉ đọc trong chat** (Cài đặt chat hiện "Đổi ở ERP"); tài khoản chỉ chat (SĐT) vẫn tự sửa như cũ. Cột mới `chat_accounts.profile_source` (`erp` / `chat`), `job_title`.
+  - Avatar: ERP **không gửi ảnh qua id_token**; phản hồi `/api/oauth/token` (máy chủ → máy chủ, mạng nội bộ) và payload `erpSyncUser` kèm `avatar_url` = **link ký tạm ≤ 5 phút, chỉ đọc đúng tệp avatar**
+    (null nếu không có avatar) + `avatar_version` (hash khóa tệp). HLchat server tải ảnh (giới hạn 2 MB, kiểm chữ ký ảnh JPEG / PNG / WebP, chỉ http(s), timeout 8 s, không theo redirect ra ngoài),
+    **lưu bản riêng** vào kho tệp chat (`avatar_key`) → ERP tắt vẫn hiện avatar; `avatar_version` không đổi thì bỏ qua tải. Link tải dùng địa chỉ nội bộ khi cấu hình
+    (`ERP_INTERNAL_URL` / thay host S3 công khai bằng nội bộ nếu cần) giống `ERP_OAUTH_TOKEN_URL`.
+  - ERP: trigger `users` thêm cột `avatar` (đổi avatar → `erpSyncUser`), `hr_employees.position` (đổi chức danh → `erpSyncUser`).
 - **Đăng nhập bằng SĐT**: SĐT + mật khẩu. Tạo tài khoản chỉ chat: Admin chat tạo (nhập SĐT, tên) → hệ thống cấp **mã kích hoạt 8 ký tự, hạn 24 giờ**
   (Admin gửi cho người dùng qua kênh khác) → người dùng nhập SĐT + mã + đặt mật khẩu. Quên mật khẩu: Admin cấp lại mã.
   **OTP SMS**: khung code có sẵn (`SmsProvider` – mặc định tắt); bật khi công ty có nhà cung cấp SMS (chi phí theo tin) → tự đăng ký / quên mật khẩu bằng OTP.

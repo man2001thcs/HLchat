@@ -458,22 +458,200 @@ pub async fn upload_avatar(app: &State, user: &str, form: Multipart, bot: bool) 
         &format!("avatar.{ext}"),
         &file.mime,
     );
-    app.storage.put(&key, file.file.path(), &file.mime).await?;
+    let mut storage_started = false;
     let result: Result<Option<String>> = async {
         let mut tx = app.db.begin().await?;
-        let old = sqlx::query_scalar("SELECT avatar_key FROM chat_accounts WHERE id=$1 AND is_bot=$2 AND ($2 OR status='active') FOR UPDATE")
+        let (old, source): (Option<String>, String) = sqlx::query_as("SELECT avatar_key,profile_source FROM chat_accounts WHERE id=$1 AND is_bot=$2 AND ($2 OR status='active') FOR UPDATE")
             .bind(user).bind(bot).fetch_optional(&mut *tx).await?.ok_or(if bot {MISSING} else {MEMBER})?;
+        if !bot && source == "erp" {
+            return Err(crate::auth::ERP_MANAGED);
+        }
+        storage_started = true;
+        app.storage.put(&key, file.file.path(), &file.mime).await?;
         sqlx::query("UPDATE chat_accounts SET avatar_key=$2 WHERE id=$1").bind(user).bind(&key).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(old)
     }.await;
-    if result.is_err() {
+    if result.is_err() && storage_started {
         let _ = app.storage.delete(&key).await;
     }
     if let Some(old) = result?.filter(|old| old.starts_with(&format!("chat/avatars/{user}/"))) {
         let _ = app.storage.delete(&old).await;
     }
     Ok(())
+}
+
+async fn download_erp_avatar(
+    app: &State,
+    url: &str,
+) -> Result<(tempfile::NamedTempFile, &'static str, &'static str)> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let url = reqwest::Url::parse(url).map_err(|_| INVALID)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(INVALID);
+    }
+    // ERP can return signed links on its configured internal origin.
+    let trusted = [
+        Some(app.config.issuer.clone()),
+        config::read("ERP_INTERNAL_URL"),
+        config::read("ERP_OAUTH_TOKEN_URL"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|origin| reqwest::Url::parse(&origin).ok())
+    .any(|origin| origin.origin() == url.origin());
+    let client = if trusted {
+        crate::oauth::client(8).build().map_err(|_| INTERNAL)?
+    } else {
+        crate::bot_webhook::public_client(&url, true).await?
+    };
+    let mut response = client.get(url).send().await.map_err(|_| INVALID)?;
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > LIMIT as u64)
+    {
+        return Err(INVALID);
+    }
+    let file = tempfile::Builder::new()
+        .prefix("erp-avatar-")
+        .tempfile_in(&app.config.temporary)?;
+    let mut writer = fs::File::from_std(file.reopen()?);
+    let mut size = 0;
+    let mut head = Vec::with_capacity(16);
+    while let Some(chunk) = response.chunk().await.map_err(|_| INVALID)? {
+        size += chunk.len();
+        if size > LIMIT {
+            return Err(INVALID);
+        }
+        head.extend_from_slice(&chunk[..chunk.len().min(16 - head.len())]);
+        writer.write_all(&chunk).await?;
+    }
+    writer.flush().await?;
+    let ext = if head.starts_with(b"\xff\xd8\xff") {
+        "jpg"
+    } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if head.starts_with(b"RIFF")
+        && head
+            .get(8..16)
+            .is_some_and(|tag| matches!(tag, b"WEBPVP8 " | b"WEBPVP8L" | b"WEBPVP8X"))
+    {
+        "webp"
+    } else {
+        return Err(INVALID);
+    };
+    Ok((file, ext, avatar_mime(ext).ok_or(INVALID)?))
+}
+
+pub(crate) enum ErpAvatar {
+    Keep,
+    Remove,
+    Replace(tempfile::NamedTempFile, &'static str, &'static str),
+}
+
+pub(crate) async fn fetch_erp_avatar(
+    app: &State,
+    db: &mut sqlx::PgConnection,
+    erp: &str,
+    profile: &Value,
+) -> Result<ErpAvatar> {
+    match profile.get("avatar_url") {
+        Some(Value::Null) => Ok(ErpAvatar::Remove),
+        Some(Value::String(url)) => {
+            let Some(version) = profile["avatar_version"].as_str().filter(|v| !v.is_empty()) else {
+                return Ok(ErpAvatar::Keep);
+            };
+            let unchanged: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM chat_accounts
+                WHERE erp_user_id=$1 AND erp_avatar_version=$2)",
+            )
+            .bind(erp)
+            .bind(version)
+            .fetch_one(db)
+            .await?;
+            if unchanged {
+                return Ok(ErpAvatar::Keep);
+            }
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                download_erp_avatar(app, url),
+            )
+            .await;
+            match result {
+                Ok(Ok((file, ext, mime))) => Ok(ErpAvatar::Replace(file, ext, mime)),
+                _ => {
+                    tracing::warn!("ERP avatar download failed");
+                    Ok(ErpAvatar::Keep)
+                }
+            }
+        }
+        _ => Ok(ErpAvatar::Keep),
+    }
+}
+
+pub(crate) async fn commit_erp_profile(
+    app: &State,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    account: &Value,
+    profile: &Value,
+    avatar: ErpAvatar,
+) -> Result<()> {
+    let user = account["id"].as_str().ok_or(INTERNAL)?;
+    if let Some(title) = profile.get("job_title")
+        && (title.is_null() || title.is_string())
+    {
+        sqlx::query("UPDATE chat_accounts SET job_title=$2 WHERE id=$1")
+            .bind(user)
+            .bind(title.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let version = profile["avatar_version"].as_str().filter(|v| !v.is_empty());
+    let mut replacement = None;
+    let remove = account["profile_source"] == "erp" && matches!(avatar, ErpAvatar::Remove);
+    if account["profile_source"] == "erp"
+        && let ErpAvatar::Replace(file, ext, mime) = avatar
+    {
+        let key = key(
+            &format!("chat/avatars/{user}"),
+            &format!("avatar.{ext}"),
+            mime,
+        );
+        if app.storage.put(&key, file.path(), mime).await.is_ok() {
+            replacement = Some(key);
+        } else {
+            tracing::warn!(account_id = user, "ERP avatar storage failed");
+            let _ = app.storage.delete(&key).await;
+        }
+    }
+    let changed = remove || replacement.is_some();
+    let result: Result<()> = async {
+        if changed {
+            sqlx::query("UPDATE chat_accounts SET avatar_key=$2,erp_avatar_version=$3 WHERE id=$1")
+                .bind(user)
+                .bind(replacement.as_deref())
+                .bind(version.filter(|_| !remove))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        if let Some(key) = replacement {
+            let _ = app.storage.delete(&key).await;
+        }
+    } else if changed
+        && let Some(old) = account["avatar_key"].as_str()
+        && old.starts_with(&format!("chat/avatars/{user}/"))
+    {
+        let _ = app.storage.delete(old).await;
+    }
+    result
 }
 
 async fn attachment(app: &State, id: &str, user: &str) -> Result {

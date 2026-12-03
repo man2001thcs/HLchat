@@ -391,9 +391,7 @@ async fn sync_user(app: &State, data: &Value) -> Result {
     let key = optional("department_key", 200)?;
     let dept = optional("department_name", 200)?;
     let mut tx = app.db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(480200,2)")
-        .execute(&mut *tx)
-        .await?;
+    let avatar = oauth::prepare_erp_profile(app, &mut tx, erp, data).await?;
     if !inactive {
         oauth::insert_erp_account(
             &mut tx,
@@ -428,7 +426,7 @@ async fn sync_user(app: &State, data: &Value) -> Result {
         };
         let changed =
             oauth::sync_department(&mut tx, user, key, row["department_name"].as_str()).await?;
-        tx.commit().await?;
+        files::commit_erp_profile(app, tx, &row, data, avatar).await?;
         if inactive {
             realtime::revoke(app, user, None, None);
         }

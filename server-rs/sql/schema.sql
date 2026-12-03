@@ -275,6 +275,11 @@ ALTER TABLE chat_settings ADD COLUMN IF NOT EXISTS ip_policy jsonb NOT NULL DEFA
 ALTER TABLE chat_settings ADD COLUMN IF NOT EXISTS device_approval boolean NOT NULL DEFAULT false;
 ALTER TABLE chat_settings ADD COLUMN IF NOT EXISTS idle_lock_minutes integer NOT NULL DEFAULT 0;
 ALTER TABLE chat_accounts ADD COLUMN IF NOT EXISTS idle_lock_minutes integer NOT NULL DEFAULT 0;
+ALTER TABLE chat_accounts ADD COLUMN IF NOT EXISTS profile_source text NOT NULL DEFAULT 'chat',
+  ADD COLUMN IF NOT EXISTS job_title text,
+  ADD COLUMN IF NOT EXISTS erp_avatar_version text;
+UPDATE chat_accounts SET profile_source=CASE WHEN erp_user_id IS NULL THEN 'chat' ELSE 'erp' END
+WHERE profile_source IS DISTINCT FROM CASE WHEN erp_user_id IS NULL THEN 'chat' ELSE 'erp' END;
 CREATE TABLE IF NOT EXISTS chat_trusted_devices (
   id text PRIMARY KEY, account_id text NOT NULL REFERENCES chat_accounts(id) ON DELETE CASCADE,
   device_hash text NOT NULL, status text NOT NULL CHECK (status IN ('pending','trusted','revoked')),

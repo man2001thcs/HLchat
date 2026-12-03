@@ -73,12 +73,12 @@ async function getMultipart(url, headers, form) {
   });
 }
 
-export async function erp(claims = {}, badSignature = false) {
+export async function erp(claims = {}, badSignature = false, profile) {
   const fixture = await fetch(process.env.CONTRACT_ERP_FIXTURE_URL + '/fixture', {
     method: 'POST',
     body: JSON.stringify({
       claims: { sub: randomUUID(), name: 'ERP Contract', status: 'active', is_admin: true, ...claims },
-      badSignature,
+      badSignature, profile,
     }),
     signal: AbortSignal.timeout(5000),
   });
@@ -86,8 +86,8 @@ export async function erp(claims = {}, badSignature = false) {
   return fixture.json();
 }
 
-export async function admin(claims) {
-  return request('POST', '/auth/oauth', { body: await erp(claims), expect: sessionShape });
+export async function admin(claims, profile) {
+  return request('POST', '/auth/oauth', { body: await erp(claims, false, profile), expect: sessionShape });
 }
 
 export async function member(token, name = 'Contract Member') {

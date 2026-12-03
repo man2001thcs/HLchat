@@ -1,4 +1,4 @@
-use crate::{State, auth, config::read, core::*, identity, realtime};
+use crate::{State, auth, config::read, core::*, files, identity, realtime};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde_json::Value;
@@ -81,8 +81,8 @@ pub(crate) async fn insert_erp_account(
 ) -> Result<Option<Value>> {
     Ok(sqlx::query_scalar(
         "INSERT INTO chat_accounts
-        (id,erp_user_id,display_name,department_key,department_name,role,status,lock_source)
-        VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='locked' THEN 'erp' END)
+        (id,erp_user_id,display_name,department_key,department_name,role,status,lock_source,profile_source)
+        VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $7='locked' THEN 'erp' END,'erp')
         ON CONFLICT(erp_user_id) DO NOTHING
         RETURNING to_jsonb(chat_accounts)",
     )
@@ -95,6 +95,24 @@ pub(crate) async fn insert_erp_account(
     .bind(status)
     .fetch_optional(db)
     .await?)
+}
+
+pub(crate) async fn prepare_erp_profile(
+    app: &State,
+    db: &mut PgConnection,
+    erp: &str,
+    profile: &Value,
+) -> Result<files::ErpAvatar> {
+    // Serialize imports per ERP account before taking the shared department lock.
+    sqlx::query("SELECT pg_advisory_xact_lock(480203,hashtext($1))")
+        .bind(erp)
+        .execute(&mut *db)
+        .await?;
+    let avatar = files::fetch_erp_avatar(app, db, erp, profile).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(480200,2)")
+        .execute(db)
+        .await?;
+    Ok(avatar)
 }
 
 pub async fn sync_department(
@@ -236,10 +254,13 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
             chrono::Utc::now().timestamp(),
         )?
     };
-    let mut tx = app.db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(480200,2)")
-        .execute(&mut *tx)
-        .await?;
+    let mut profile = response["profile"].as_object().cloned().unwrap_or_default();
+    if !profile.contains_key("job_title")
+        && let Some(title) = claims.get("job_title")
+    {
+        profile.insert("job_title".into(), title.clone());
+    }
+    let profile = Value::Object(profile);
     let nonempty = |key: &str| claims[key].as_str().filter(|s| !s.is_empty());
     let erp = nonempty("sub").ok_or(AUTH)?;
     let name = claims["name"].as_str().ok_or(AUTH)?;
@@ -252,6 +273,8 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
     };
     let locked = claims["status"] == "inactive";
     let status = if locked { "locked" } else { "active" };
+    let mut tx = app.db.begin().await?;
+    let avatar = prepare_erp_profile(app, &mut tx, erp, &profile).await?;
     let account = match insert_erp_account(
         &mut tx,
         erp,
@@ -338,7 +361,7 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
         )
         .await?)
     };
-    tx.commit().await?;
+    files::commit_erp_profile(app, tx, &account, &profile, avatar).await?;
     for conv in changed {
         crate::service::notify(app, &conv, "chat").await;
     }

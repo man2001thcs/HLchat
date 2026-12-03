@@ -104,7 +104,7 @@ pub async fn block(app: &State, user: &str, peer: &str, add: bool) -> Result {
 }
 
 pub async fn person(app: &State, user: &str, peer: &str) -> Result {
-    let mut person: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM (SELECT a.id,a.display_name AS name,a.department_name AS department,a.avatar_key AS avatar,
+    let mut person: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM (SELECT a.id,a.display_name AS name,a.department_name AS department,a.avatar_key AS avatar,a.profile_source,a.job_title,
         CASE WHEN a.privacy->'show_phone'='true'::jsonb AND a.phone_verified_at IS NOT NULL THEN a.phone END AS phone,
         COALESCE(a.privacy->>'last_seen','everyone')<>'nobody' AND COALESCE(me.privacy->>'last_seen','everyone')<>'nobody'
           AND NOT b.mutual AS presence_visible, a.last_seen_at,

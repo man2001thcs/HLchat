@@ -34,6 +34,9 @@ CREATE TABLE public.chat_accounts (
     lock_source text,
     privacy jsonb DEFAULT '{}'::jsonb NOT NULL,
     idle_lock_minutes integer DEFAULT 0 NOT NULL,
+    profile_source text DEFAULT 'chat'::text NOT NULL,
+    job_title text,
+    erp_avatar_version text,
     CONSTRAINT chat_accounts_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text]))),
     CONSTRAINT chat_accounts_status_check CHECK ((status = ANY (ARRAY['active'::text, 'locked'::text])))
 );

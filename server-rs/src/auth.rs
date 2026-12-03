@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-const PUBLIC: &str = "id,phone,pending_phone,phone_verified_at,phone_callable,display_name,avatar_key,department_key,department_name,role,status,erp_user_id,last_seen_at,(password_hash IS NOT NULL) AS has_password";
+const PUBLIC: &str = "id,phone,pending_phone,phone_verified_at,phone_callable,display_name,avatar_key,department_key,department_name,profile_source,job_title,role,status,erp_user_id,last_seen_at,(password_hash IS NOT NULL) AS has_password";
 
 pub async fn authenticate(app: &State, token: &str, ip: &str) -> Result<Grant> {
     authenticate_session(app, token, ip, false).await
@@ -581,8 +581,34 @@ pub async fn profile(app: &State, grant: &Grant) -> Result {
     Ok(profile)
 }
 
+pub(crate) const ERP_MANAGED: ChatError = ChatError("ERP_MANAGED", 403);
+
 pub async fn patch_profile(app: &State, grant: &Grant, input: &Value, ip: &str) -> Result {
     let user = &grant.sub;
+    let mut db = app.db.begin().await?;
+    let account: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(a) FROM chat_accounts a WHERE id=$1 AND status='active' FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(AUTH)?;
+    if account["profile_source"] == "erp"
+        && [
+            "display_name",
+            "avatar",
+            "avatar_key",
+            "avatar_url",
+            "department",
+            "department_key",
+            "department_name",
+            "job_title",
+        ]
+        .iter()
+        .any(|key| input.get(key).is_some())
+    {
+        return Err(ERP_MANAGED);
+    }
     let name = input
         .get("display_name")
         .map(|v| text(v, 200, false).map(str::trim))
@@ -599,14 +625,6 @@ pub async fn patch_profile(app: &State, grant: &Grant, input: &Value, ip: &str) 
         .get("revokeSessionId")
         .map(|v| text(v, 200, false))
         .transpose()?;
-    let mut db = app.db.begin().await?;
-    let account: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(a) FROM chat_accounts a WHERE id=$1 AND status='active' FOR UPDATE",
-    )
-    .bind(user)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(AUTH)?;
     let changed = input.get("newPassword").is_some();
     if changed {
         let password = password::new_password(&input["newPassword"], account["phone"].as_str())?;

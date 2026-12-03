@@ -1,0 +1,1404 @@
+use crate::{State, archive, core::*, db, files, polls, rate_limit, realtime};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use std::collections::{HashSet, VecDeque};
+
+const DEPARTMENT: ChatError = ChatError("CHAT_DEPARTMENT_MANAGED", 403);
+const CONVERSATION: &str =
+    "to_jsonb(chat_conversations) || jsonb_build_object('max_seq',max_seq::text)";
+const SETTINGS: &str = "archive_after_days,push_preview,gif_search_enabled,link_preview_enabled";
+
+fn str_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value[field].as_str().ok_or(INTERNAL)
+}
+fn input_object(input: &Value) -> Result<()> {
+    input.is_object().then_some(()).ok_or(INVALID)
+}
+fn maybe_text(v: Option<&Value>, limit: usize, empty: bool) -> Result<Option<&str>> {
+    v.map(|v| text(v, limit, empty)).transpose()
+}
+fn maybe_bool(v: Option<&Value>) -> Result<Option<bool>> {
+    v.map(|v| v.as_bool().ok_or(INVALID)).transpose()
+}
+fn cursor(query: &Value, key: &str) -> Result<Option<i64>> {
+    query.get(key).map(seq).transpose()
+}
+fn limit(query: &Value) -> Result<i64> {
+    let n = cursor(query, "limit")?.unwrap_or(50);
+    if n == 0 {
+        return Err(INVALID);
+    }
+    Ok(n.min(100))
+}
+fn ids(input: &Value, limit: usize) -> Result<Vec<String>> {
+    let rows = input
+        .as_array()
+        .filter(|a| a.len() <= limit)
+        .ok_or(INVALID)?;
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for value in rows {
+        let id = text(value, 200, false)?;
+        if seen.insert(id) {
+            result.push(id.to_owned());
+        }
+    }
+    Ok(result)
+}
+pub async fn notify(app: &State, conv: &str, kind: &str) {
+    let result: Result<Vec<String>> =
+        async { db::members(&mut *app.db.acquire().await?, conv).await }.await;
+    if let Ok(users) = result {
+        notify_users(app, conv, kind, users);
+    } else {
+        tracing::warn!("realtime audience lookup failed");
+    }
+}
+fn notify_users(app: &State, conv: &str, kind: &str, users: Vec<String>) {
+    realtime::signal(app, json!({"type":kind,"conv":conv}), users);
+}
+async fn lock_user(tx: &mut PgConnection, user: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(480201,hashtext($1))")
+        .bind(user)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+async fn validate_users(tx: &mut PgConnection, users: &[String]) -> Result<()> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM chat_accounts WHERE status='active' AND id=ANY($1::text[])",
+    )
+    .bind(users)
+    .fetch_one(tx)
+    .await?;
+    if count != users.len() as i64 {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+async fn not_blocked(tx: &mut PgConnection, user: &str, peers: &[String]) -> Result<()> {
+    let blocked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_blocks
+        WHERE (account_id=$1 AND blocked_id=ANY($2::text[])) OR (blocked_id=$1 AND account_id=ANY($2::text[])))")
+        .bind(user).bind(peers).fetch_one(tx).await?;
+    if blocked {
+        return Err(MEMBER);
+    }
+    Ok(())
+}
+async fn can_post(
+    tx: &mut PgConnection,
+    conv: &str,
+    user: &str,
+    conversation: &Value,
+    member: &Value,
+) -> Result<()> {
+    if conversation["kind"] == "channel" && member["role"] != "admin" {
+        return Err(MEMBER);
+    }
+    if conversation["kind"] == "direct" {
+        let peers = sqlx::query_scalar("SELECT user_id FROM chat_members WHERE conversation_id=$1 AND user_id<>$2 AND left_at IS NULL")
+            .bind(conv).bind(user).fetch_all(&mut *tx).await?;
+        not_blocked(tx, user, &peers).await?;
+    }
+    Ok(())
+}
+pub async fn saved(app: &State, user: &str) -> Result {
+    let mut tx = app.db.begin().await?;
+    let created: Option<String> = sqlx::query_scalar("WITH created AS (
+        INSERT INTO chat_conversations(id,kind,created_by) VALUES($1,'saved',$2)
+        ON CONFLICT(created_by) WHERE kind='saved' DO NOTHING RETURNING id
+    ), member AS (
+        INSERT INTO chat_members(conversation_id,user_id,role,pinned) SELECT id,$2,'admin',true FROM created
+    ) SELECT id FROM created UNION ALL SELECT id FROM chat_conversations WHERE kind='saved' AND created_by=$2")
+        .bind(id()).bind(user).fetch_optional(&mut *tx).await?;
+    let saved = match created {
+        Some(id) => id,
+        None => {
+            sqlx::query_scalar(
+                "SELECT id FROM chat_conversations WHERE kind='saved' AND created_by=$1",
+            )
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+    };
+    tx.commit().await?;
+    Ok(json!({"id":saved}))
+}
+pub async fn list_conversations(app: &State, user: &str) -> Result {
+    saved(app, user).await?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(include_str!("../sql/list-conversations.sql"))
+        .bind(user)
+        .fetch_all(&app.db)
+        .await?;
+    for row in &mut rows {
+        let direct = row["kind"] == "direct";
+        let mut peer = Value::Null;
+        if let Some(people) = row["members"].as_array_mut() {
+            for person in people {
+                let id = str_field(person, "id")?;
+                if direct && id != user {
+                    peer = person["name"].clone();
+                }
+                person["avatar"] =
+                    json!(files::directory_avatar(app, person["avatar"].as_str()).await);
+            }
+        }
+        if row["title"].is_null() {
+            row["title"] = peer;
+        }
+        row["last_message"] = format_message(row["last_message"].take());
+    }
+    Ok(json!({"conversations":rows}))
+}
+pub fn direct_key(user: &str, peer: &str) -> String {
+    let mut pair = [user, peer];
+    pair.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    pair.map(files::encode_component).join("|")
+}
+pub async fn create(app: &State, user: &str, input: &Value) -> Result {
+    let kind = input["kind"]
+        .as_str()
+        .filter(|k| matches!(*k, "direct" | "group"))
+        .ok_or(INVALID)?;
+    let (mut people, key, title) = if kind == "direct" {
+        let peer = text(&input["userId"], 200, false)?;
+        if peer == user {
+            return Err(INVALID);
+        }
+        let key = direct_key(user, peer);
+        (vec![peer.to_owned()], Some(key), None)
+    } else {
+        (
+            ids(&input["memberIds"], 200)?,
+            None,
+            Some(text(&input["title"], 200, false)?.trim()),
+        )
+    };
+    people.retain(|id| id != user);
+    if people.len() >= 200 {
+        return Err(INVALID);
+    }
+    let mut tx = app.db.begin().await?;
+    not_blocked(&mut tx, user, &people).await?;
+    people.push(user.to_owned());
+    let existing_query =
+        format!("SELECT {CONVERSATION} FROM chat_conversations WHERE direct_key=$1");
+    if kind == "group" {
+        lock_user(&mut tx, user).await?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_conversations WHERE kind='group' AND created_by=$1
+            AND created_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'")
+            .bind(user).fetch_one(&mut *tx).await?;
+        if count >= 10 {
+            return Err(RATE);
+        }
+    } else if let Some(existing) = sqlx::query_scalar::<_, Value>(&existing_query)
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?
+    {
+        db::member(&mut tx, str_field(&existing, "id")?, user, false).await?;
+        tx.commit().await?;
+        return Ok(existing);
+    }
+    validate_users(&mut tx, &people).await?;
+    let conv = id();
+    let result = sqlx::query_scalar(&format!(
+        "INSERT INTO chat_conversations(id,kind,title,direct_key,created_by)
+        VALUES($1,$2,$3,$4,$5) ON CONFLICT(direct_key) DO NOTHING RETURNING {CONVERSATION}"
+    ))
+    .bind(&conv)
+    .bind(kind)
+    .bind(title)
+    .bind(&key)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = result else {
+        let existing = sqlx::query_scalar(&existing_query)
+            .bind(&key)
+            .fetch_one(&mut *tx)
+            .await?;
+        db::member(&mut tx, str_field(&existing, "id")?, user, false).await?;
+        tx.commit().await?;
+        return Ok(existing);
+    };
+    sqlx::query(
+        "INSERT INTO chat_members(conversation_id,user_id,role) SELECT $1,id,
+        CASE WHEN $2='group' AND id=$3 THEN 'admin' ELSE 'member' END FROM unnest($4::text[]) id",
+    )
+    .bind(&conv)
+    .bind(kind)
+    .bind(user)
+    .bind(&people)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    notify_users(app, &conv, "chat", people);
+    Ok(row)
+}
+pub async fn create_channel(app: &State, user: &str, input: &Value) -> Result {
+    let title = text(&input["title"], 200, false)?.trim();
+    let conv = id();
+    let mut tx = app.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO chat_conversations(id,kind,title,created_by) VALUES($1,'channel',$2,$3)",
+    )
+    .bind(&conv)
+    .bind(title)
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO chat_members(conversation_id,user_id,role) VALUES($1,$2,'admin')")
+        .bind(&conv)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    notify_users(app, &conv, "chat", vec![user.to_owned()]);
+    Ok(json!({"id":conv}))
+}
+pub async fn update(app: &State, user: &str, conv: &str, input: &Value) -> Result {
+    input_object(input)?;
+    let mut tx = app.db.begin().await?;
+    let (conversation, member) = db::conversation(&mut tx, conv, user).await?;
+    if conversation["kind"] == "department" {
+        return Err(DEPARTMENT);
+    }
+    if conversation["kind"] != "group" || member["role"] != "admin" {
+        return Err(MEMBER);
+    }
+    let title = maybe_text(input.get("title"), 200, false)?
+        .map(str::trim)
+        .or_else(|| conversation["title"].as_str());
+    let old = conversation["avatar_key"].as_str();
+    let avatar = match input.get("avatarKey") {
+        None => old,
+        Some(Value::Null) => None,
+        Some(value) => Some(text(value, 1024, false)?),
+    };
+    match input.get("pinnedMessageId") {
+        None => {}
+        Some(Value::Null) => {
+            sqlx::query("DELETE FROM chat_pins WHERE conversation_id=$1")
+                .bind(conv)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Some(value) => write_pin(&mut tx, user, conv, text(value, 200, false)?, true).await?,
+    }
+    if let Some(avatar) = avatar.filter(|_| avatar != old) {
+        let valid: Option<String> = sqlx::query_scalar("SELECT id FROM chat_attachments WHERE conversation_id=$1 AND s3_key=$2 AND uploaded_by=$3
+            AND uploaded_at>now()-interval '1 hour' AND message_id IS NULL AND revoked_at IS NULL
+            AND mime_type IN ('image/png','image/jpeg','image/webp','image/gif','image/avif') FOR UPDATE")
+            .bind(conv).bind(avatar).bind(user).fetch_optional(&mut *tx).await?;
+        if valid.is_none() {
+            return Err(INVALID);
+        }
+    }
+    if let Some(old) = old.filter(|_| avatar != old) {
+        sqlx::query("UPDATE chat_attachments SET revoked_at=now() WHERE s3_key=$1")
+            .bind(old)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let mut result: Value = sqlx::query_scalar(&format!(
+        "UPDATE chat_conversations SET title=$2,avatar_key=$3 WHERE id=$1 RETURNING {CONVERSATION}"
+    ))
+    .bind(conv)
+    .bind(title)
+    .bind(avatar)
+    .fetch_one(&mut *tx)
+    .await?;
+    result["avatar_attachment_id"] = json!(
+        sqlx::query_scalar::<_, String>("SELECT id FROM chat_attachments WHERE s3_key=$1")
+            .bind(avatar)
+            .fetch_optional(&mut *tx)
+            .await?
+    );
+    tx.commit().await?;
+    notify(app, conv, "chat").await;
+    Ok(result)
+}
+pub async fn change_members(
+    app: &State,
+    user: &str,
+    conv: &str,
+    input: &Value,
+    remove: bool,
+) -> Result {
+    let people = if let Some(list) = input.get("memberIds") {
+        ids(list, 200)?
+    } else {
+        vec![text(&input["userId"], 200, false)?.to_owned()]
+    };
+    if people.is_empty() {
+        return Err(INVALID);
+    }
+    let role = input
+        .get("role")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .filter(|r| matches!(*r, "admin" | "member"))
+                .ok_or(INVALID)
+        })
+        .transpose()?;
+    let mut tx = app.db.begin().await?;
+    let (conversation, member) = db::conversation(&mut tx, conv, user).await?;
+    if conversation["kind"] == "department" {
+        return Err(DEPARTMENT);
+    }
+    if conversation["kind"] != "group" {
+        return Err(INVALID);
+    }
+    if !(member["role"] == "admin" || remove && people.len() == 1 && people[0] == user) {
+        return Err(MEMBER);
+    }
+    if remove {
+        sqlx::query("UPDATE chat_members SET left_at=now() WHERE conversation_id=$1 AND user_id=ANY($2::text[]) AND left_at IS NULL")
+            .bind(conv).bind(&people).execute(&mut *tx).await?;
+    } else {
+        validate_users(&mut tx, &people).await?;
+        let active: Vec<String> = sqlx::query_scalar(
+            "SELECT user_id FROM chat_members WHERE conversation_id=$1 AND left_at IS NULL",
+        )
+        .bind(conv)
+        .fetch_all(&mut *tx)
+        .await?;
+        let added: Vec<_> = people
+            .iter()
+            .filter(|p| !active.contains(p))
+            .cloned()
+            .collect();
+        not_blocked(&mut tx, user, &added).await?;
+        if active.len()+added.len()>200 || (role==Some("admin") && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM chat_accounts WHERE is_bot AND id=ANY($1::text[]))").bind(&people).fetch_one(&mut *tx).await?) {
+            return Err(INVALID);
+        }
+        sqlx::query("INSERT INTO chat_members(conversation_id,user_id,role,last_read_seq)
+            SELECT $1,id,COALESCE($3,'member'),$4 FROM unnest($2::text[]) id
+            ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+            role=COALESCE($3,CASE WHEN chat_members.left_at IS NULL THEN chat_members.role ELSE 'member' END),
+            joined_at=CASE WHEN chat_members.left_at IS NULL THEN chat_members.joined_at ELSE now() END,
+            last_read_seq=CASE WHEN chat_members.left_at IS NULL THEN chat_members.last_read_seq ELSE EXCLUDED.last_read_seq END,left_at=NULL")
+            .bind(conv).bind(&people).bind(role).bind(seq(&conversation["max_seq"])?).execute(&mut *tx).await?;
+    }
+    sqlx::query("UPDATE chat_members SET role='admin' WHERE conversation_id=$1 AND user_id=(
+        SELECT user_id FROM chat_members WHERE conversation_id=$1 AND left_at IS NULL ORDER BY joined_at,user_id LIMIT 1)
+        AND NOT EXISTS(SELECT 1 FROM chat_members WHERE conversation_id=$1 AND left_at IS NULL AND role='admin')")
+        .bind(conv).execute(&mut *tx).await?;
+    let audience = db::members(&mut tx, conv).await?;
+    tx.commit().await?;
+    notify_users(app, conv, "chat", audience);
+    Ok(json!({"ok":true}))
+}
+pub async fn update_me(app: &State, user: &str, conv: &str, input: &Value) -> Result {
+    input_object(input)?;
+    let archived = maybe_bool(input.get("archived"))?;
+    let unread = maybe_bool(input.get("markedUnread"))?;
+    let draft = maybe_text(input.get("draft"), 4096, true)?;
+    let pinned = maybe_bool(input.get("pinned"))?;
+    let mute = maybe_text(input.get("mutedUntil").filter(|v| !v.is_null()), 50, false)?
+        .map(|value| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .map(|value| value.to_rfc3339())
+                .map_err(|_| INVALID)
+        })
+        .transpose()?;
+    let mut tx = app.db.begin().await?;
+    let (conversation, _) = db::conversation(&mut tx, conv, user).await?;
+    if conversation["kind"] == "saved" && (pinned == Some(false) || archived == Some(true)) {
+        return Err(INVALID);
+    }
+    let result = sqlx::query_scalar("WITH changed AS (UPDATE chat_members SET pinned=COALESCE($3,pinned),
+        archived=COALESCE($6,archived),marked_unread=COALESCE($7,marked_unread),draft=COALESCE($8,draft),
+        muted_until=CASE WHEN $4 THEN $5::text::timestamptz ELSE muted_until END
+        WHERE conversation_id=$1 AND user_id=$2 RETURNING pinned,muted_until,archived,marked_unread,draft)
+        SELECT to_jsonb(changed) FROM changed")
+        .bind(conv).bind(user).bind(pinned).bind(input.get("mutedUntil").is_some()).bind(mute).bind(archived).bind(unread).bind(draft).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    notify_users(app, conv, "chat", vec![user.to_owned()]);
+    Ok(result)
+}
+
+async fn message(tx: &mut PgConnection, id: &str) -> Result<Option<Value>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m WHERE m.id=$1) row",
+        db::MESSAGE
+    ))
+    .bind(id)
+    .fetch_optional(tx)
+    .await?
+    .map(format_message))
+}
+async fn reference(tx: &mut PgConnection, id: &str) -> Result<String> {
+    sqlx::query_scalar("SELECT conversation_id FROM chat_messages WHERE id=$1
+        UNION ALL SELECT conversation_id FROM chat_archives WHERE message_ids @> jsonb_build_array($1::text) LIMIT 1")
+        .bind(id).fetch_optional(tx).await?.ok_or(MISSING)
+}
+async fn message_exists(tx: &mut PgConnection, conv: &str, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE conversation_id=$1 AND id=$2
+        UNION ALL SELECT 1 FROM chat_archives WHERE conversation_id=$1 AND message_ids @> jsonb_build_array($2::text))")
+        .bind(conv).bind(id).fetch_one(tx).await?)
+}
+async fn read_status(tx: &mut PgConnection, conv: &str, rows: &mut [Value]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let members: Vec<(String,String,i64)> = sqlx::query_as("SELECT cm.user_id,u.display_name,cm.last_read_seq FROM chat_members cm
+        JOIN chat_accounts u ON u.id=cm.user_id WHERE cm.conversation_id=$1 AND cm.left_at IS NULL ORDER BY cm.last_read_seq DESC")
+        .bind(conv).fetch_all(tx).await?;
+    for row in rows {
+        let seq = seq(&row["seq"])?;
+        let sender = row["sender_id"].as_str();
+        let readers: Vec<_> = members
+            .iter()
+            .take_while(|(_, _, read)| *read >= seq)
+            .filter(|(id, _, _)| Some(id.as_str()) != sender)
+            .collect();
+        row["read_count"] = json!(readers.len());
+        if members.len() <= 20 {
+            row["read_by"] = json!(
+                readers
+                    .into_iter()
+                    .map(|(id, name, _)| json!({"id":id,"name":name}))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
+}
+pub async fn list_messages(app: &State, user: &str, conv: &str, query: &Value) -> Result {
+    let before = cursor(query, "before")?;
+    let after = cursor(query, "after")?;
+    let limit = limit(query)?;
+    let order = if after.is_some() { "ASC" } else { "DESC" };
+    let mut tx = app.db.begin().await?;
+    db::member(&mut tx, conv, user, true).await?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m
+        WHERE m.conversation_id=$1 AND ($2::bigint IS NULL OR m.seq<$2) AND ($3::bigint IS NULL OR m.seq>$3)
+        AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$5 AND h.message_id=m.id)
+        ORDER BY m.seq {order} LIMIT $4) row",db::MESSAGE)).bind(conv).bind(before).bind(after).bind(limit).bind(user).fetch_all(&mut *tx).await?;
+    if after.is_none() {
+        rows.reverse();
+    }
+    let mut rows: Vec<_> = rows.into_iter().map(format_message).collect();
+    crate::reactions::attach(&mut tx, user, &mut rows).await?;
+    polls::attach(&mut tx, user, &mut rows).await?;
+    read_status(&mut tx, conv, &mut rows).await?;
+    tx.commit().await?;
+    Ok(json!({"messages":rows}))
+}
+fn erp_link(input: &Value) -> Result<Option<Value>> {
+    if input.is_null() {
+        return Ok(None);
+    }
+    let kind = text(&input["type"], 80, false)?;
+    if !kind.as_bytes()[0].is_ascii_alphabetic()
+        || !kind
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(INVALID);
+    }
+    let mut result = json!({"type":kind,"id":text(&input["id"],200,false)?});
+    for (field, limit) in [("planId", 200), ("code", 400)] {
+        if !input[field].is_null() {
+            result[field] = json!(text(&input[field], limit, false)?);
+        }
+    }
+    Ok(Some(result))
+}
+async fn mentions(
+    tx: &mut PgConnection,
+    conv: &str,
+    user: &str,
+    conversation: &Value,
+    member: &Value,
+    body: &str,
+    input: Option<&Value>,
+) -> Result<Vec<String>> {
+    let ids = input.map(|v| ids(v, 200)).transpose()?.unwrap_or_default();
+    let lower = body.to_ascii_lowercase();
+    let all = lower.match_indices("@all").any(|(start, word)| {
+        lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+            && lower[start + word.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || ".,!?;:".contains(c))
+    });
+    if all && (conversation["kind"] != "group" || member["role"] != "admin") {
+        return Err(MEMBER);
+    }
+    if !all && ids.is_empty() {
+        return Ok(ids);
+    }
+    let members = db::members(tx, conv).await?;
+    if ids.iter().any(|id| !members.contains(id)) {
+        return Err(INVALID);
+    }
+    Ok((if all { members } else { ids })
+        .into_iter()
+        .filter(|id| id != user)
+        .collect())
+}
+struct Attachments {
+    keys: Vec<String>,
+    widths: Vec<Option<i32>>,
+    heights: Vec<Option<i32>>,
+}
+impl Attachments {
+    fn parse(conv: &str, input: Option<&Value>) -> Result<Self> {
+        let mut files = Self {
+            keys: Vec::new(),
+            widths: Vec::new(),
+            heights: Vec::new(),
+        };
+        let Some(input) = input else {
+            return Ok(files);
+        };
+        let list = input.as_array().filter(|a| a.len() <= 10).ok_or(INVALID)?;
+        let prefix = format!("chat/{conv}/");
+        let mut seen = HashSet::new();
+        let dimension = |v: &Value| -> Result<Option<i32>> {
+            if v.is_null() {
+                return Ok(None);
+            }
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .map(Some)
+                .ok_or(INVALID)
+        };
+        for file in list {
+            let key = text(&file["key"], 1024, false)?;
+            if !key.starts_with(&prefix) || !seen.insert(key) {
+                return Err(INVALID);
+            }
+            files.keys.push(key.to_owned());
+            files.widths.push(dimension(&file["width"])?);
+            files.heights.push(dimension(&file["height"])?);
+        }
+        Ok(files)
+    }
+    async fn attach(
+        &self,
+        tx: &mut PgConnection,
+        id: &str,
+        conv: &str,
+        user: &str,
+        voice: bool,
+    ) -> Result<()> {
+        if self.keys.is_empty() {
+            return Ok(());
+        }
+        let changed = sqlx::query("UPDATE chat_attachments a SET message_id=$1,width=f.width,height=f.height
+            FROM unnest($4::text[],$5::int[],$6::int[]) AS f(key,width,height)
+            WHERE a.conversation_id=$2 AND a.uploaded_by=$3 AND a.s3_key=f.key AND (a.voice_duration IS NOT NULL)=$7
+            AND a.message_id IS NULL AND a.revoked_at IS NULL AND a.uploaded_at>clock_timestamp()-interval '1 hour'
+            AND NOT EXISTS(SELECT 1 FROM chat_conversations c WHERE c.avatar_key=a.s3_key)")
+            .bind(id).bind(conv).bind(user).bind(&self.keys).bind(&self.widths).bind(&self.heights).bind(voice)
+            .execute(tx).await?.rows_affected();
+        if changed != self.keys.len() as u64 {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+}
+pub async fn send(app: &State, user: &str, conv: &str, input: &Value) -> Result {
+    send_with_bot(app, user, conv, input, None).await
+}
+pub async fn send_with_bot(
+    app: &State,
+    user: &str,
+    conv: &str,
+    input: &Value,
+    bot: Option<(&str, Value)>,
+) -> Result {
+    input_object(input)?;
+    let poll = input
+        .get("poll")
+        .filter(|v| !v.is_null())
+        .map(polls::Poll::parse)
+        .transpose()?;
+    let sticker = maybe_text(input.get("stickerId").filter(|v| !v.is_null()), 200, false)?;
+    let empty = json!("");
+    let body = text(
+        input.get("body").filter(|v| !v.is_null()).unwrap_or(&empty),
+        if bot.is_some() { 4096 } else { 4000 },
+        true,
+    )?;
+    let client = maybe_text(
+        input
+            .get("clientId")
+            .filter(|v| bot.is_none() || !v.is_null()),
+        200,
+        false,
+    )?;
+    let reply = maybe_text(input.get("replyToId").filter(|v| !v.is_null()), 200, false)?;
+    let link = erp_link(&input["erpLink"])?;
+    let files = Attachments::parse(conv, input.get("attachments"))?;
+    let waveform = input.get("waveform").filter(|v| !v.is_null());
+    let voice = waveform.is_some();
+    let kind = if poll.is_some() {
+        "poll"
+    } else if voice {
+        "voice"
+    } else if sticker.is_some() {
+        "sticker"
+    } else {
+        "text"
+    };
+    if let Some(wave) = waveform
+        && (files.keys.len() != 1
+            || !wave.as_array().is_some_and(|a| {
+                a.len() <= 100
+                    && a.iter()
+                        .all(|v| v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+            }))
+    {
+        return Err(INVALID);
+    }
+    if if kind == "text" {
+        body.trim().is_empty() && files.keys.is_empty() && link.is_none()
+    } else {
+        !body.is_empty()
+            || link.is_some()
+            || (kind != "voice" && !files.keys.is_empty())
+            || (kind != "sticker" && sticker.is_some())
+            || (poll.is_some() && voice)
+    } {
+        return Err(INVALID);
+    }
+    let meta = waveform.map(|wave| json!({"waveform":wave}));
+    let mut tx = app.db.begin().await?;
+    lock_user(&mut tx, user).await?;
+    if let Some((hash, _)) = &bot {
+        sqlx::query_scalar::<_, String>(
+            "SELECT b.account_id FROM chat_bots b JOIN chat_accounts a ON a.id=b.account_id
+            WHERE b.account_id=$1 AND b.token_hash=$2 AND a.status='active' FOR SHARE OF b",
+        )
+        .bind(user)
+        .bind(hash)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AUTH)?;
+    }
+
+    let (conversation, member) = db::conversation(&mut tx, conv, user).await?;
+    can_post(&mut tx, conv, user, &conversation, &member).await?;
+    if poll.is_some()
+        && !matches!(
+            conversation["kind"].as_str(),
+            Some("group" | "department" | "channel")
+        )
+    {
+        return Err(INVALID);
+    }
+    let mentions = mentions(
+        &mut tx,
+        conv,
+        user,
+        &conversation,
+        &member,
+        body,
+        input.get("mentionIds"),
+    )
+    .await?;
+    if let Some(client) = client {
+        let existing: Option<(String, String)> = sqlx::query_as(
+            "SELECT id,conversation_id FROM chat_messages WHERE sender_id=$1 AND client_id=$2",
+        )
+        .bind(user)
+        .bind(client)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((id, other)) = existing {
+            if other != conv {
+                return Err(INVALID);
+            }
+            let mut result = message(&mut tx, &id).await?.ok_or(INTERNAL)?;
+            polls::attach(&mut tx, user, std::slice::from_mut(&mut result)).await?;
+            tx.commit().await?;
+            return Ok(result);
+        }
+        let archive: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(a) FROM chat_archives a WHERE client_keys @> jsonb_build_array($1::text) LIMIT 1")
+            .bind(json!([user,client]).to_string()).fetch_optional(&mut *tx).await?;
+        if let Some(archive) = archive {
+            if archive["conversation_id"] != conv {
+                return Err(INVALID);
+            }
+            let mut result = None;
+            archive::read(app, &archive, |row: Value| {
+                if row["sender_id"] == user && row["client_id"] == client {
+                    result = Some(row);
+                }
+                Ok(())
+            })
+            .await?;
+            tx.commit().await?;
+            return result.ok_or(INTERNAL);
+        }
+    }
+    if bot.is_some() {
+        let (global,direct,group):(i64,i64,i64)=sqlx::query_as("SELECT
+            count(*) FILTER (WHERE created_at>clock_timestamp()-interval '1 second'),
+            count(*) FILTER (WHERE conversation_id=$2 AND created_at>clock_timestamp()-interval '1 second'),
+            count(*) FILTER (WHERE conversation_id=$2)
+            FROM chat_messages WHERE sender_id=$1 AND created_at>clock_timestamp()-interval '1 minute'")
+            .bind(user).bind(conv).fetch_one(&mut *tx).await?;
+        if global >= 30 || (conversation["kind"] == "direct" && direct >= 1) {
+            return Err(RATE);
+        }
+        if conversation["kind"] != "direct" && group >= 20 {
+            return Err(crate::bot_api::GROUP_RATE);
+        }
+    } else {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_messages WHERE sender_id=$1 AND created_at>clock_timestamp()-interval '1 minute'")
+            .bind(user).fetch_one(&mut *tx).await?;
+        if count >= 30 {
+            return Err(RATE);
+        }
+    }
+    if let Some(sticker) = sticker {
+        sqlx::query_scalar::<_,String>("SELECT s.id FROM chat_stickers s JOIN chat_sticker_packs p ON p.id=s.pack_id
+            WHERE s.id=$1 AND s.deleted_at IS NULL AND p.active AND p.deleted_at IS NULL FOR SHARE OF p,s")
+            .bind(sticker).fetch_optional(&mut *tx).await?.ok_or(INVALID)?;
+    }
+    if let Some(reply) = reply
+        && !message_exists(&mut tx, conv, reply).await?
+    {
+        return Err(MISSING);
+    }
+    let number: i64 = sqlx::query_scalar(
+        "UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$1 RETURNING max_seq",
+    )
+    .bind(conv)
+    .fetch_one(&mut *tx)
+    .await?;
+    let id = id();
+    sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,reply_to_id,erp_link,client_id,search,created_at,mentions,meta,reply_markup,via_bot_id,entities,sticker_id)
+        VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,to_tsvector('simple',$10),clock_timestamp(),$11,$12,$13,$14,$15,$16)")
+        .bind(&id).bind(conv).bind(number).bind(user).bind(kind).bind(body).bind(reply).bind(link).bind(client)
+        .bind(normalized(body)).bind(mentions).bind(meta)
+        .bind(bot.as_ref().and_then(|(_,markup)|(!markup.is_null()).then_some(markup))).bind(bot.as_ref().map(|_|user))
+        .bind(bot.as_ref().map(|_|json!([]))).bind(sticker).execute(&mut *tx).await?;
+    if let Some(poll) = poll {
+        poll.insert(&mut tx, &id).await?;
+    }
+    files.attach(&mut tx, &id, conv, user, voice).await?;
+    db::last_message(&mut tx, &id).await?;
+    sqlx::query("UPDATE chat_members SET archived=false WHERE conversation_id=$1 AND user_id<>$2 AND left_at IS NULL
+        AND archived AND (muted_until IS NULL OR muted_until<=now())").bind(conv).bind(user).execute(&mut *tx).await?;
+    sqlx::query("UPDATE chat_members SET last_read_seq=$3 WHERE conversation_id=$1 AND user_id=$2")
+        .bind(conv)
+        .bind(user)
+        .bind(number)
+        .execute(&mut *tx)
+        .await?;
+    let mut result = message(&mut tx, &id).await?.ok_or(INTERNAL)?;
+    polls::attach(&mut tx, user, std::slice::from_mut(&mut result)).await?;
+    if bot.is_none() {
+        crate::bots::enqueue(&mut tx, &result, &conversation, user).await?;
+    }
+    tx.commit().await?;
+    notify(app, conv, "chat").await;
+    crate::push::message(app, conv, &id, user);
+    Ok(result)
+}
+pub async fn edit(app: &State, user: &str, id: &str, input: &Value, recall: bool) -> Result {
+    edit_with_bot(app, user, id, input, recall, None).await
+}
+pub async fn edit_with_bot(
+    app: &State,
+    user: &str,
+    id: &str,
+    input: &Value,
+    recall: bool,
+    bot: Option<(&str, Option<Value>)>,
+) -> Result {
+    let body = if recall || (bot.is_some() && input.get("body").is_none()) {
+        None
+    } else {
+        Some(text(
+            &input["body"],
+            if bot.is_some() { 4096 } else { 4000 },
+            false,
+        )?)
+    };
+    let link = if recall {
+        None
+    } else {
+        input.get("erpLink").map(erp_link).transpose()?
+    };
+    let mut tx = app.db.begin().await?;
+    let conv = reference(&mut tx, id).await?;
+    if bot.as_ref().is_some_and(|(expected, _)| *expected != conv) {
+        return Err(MISSING);
+    }
+    let (conversation, member) = db::conversation(&mut tx, &conv, user).await?;
+    let row: Value = sqlx::query_scalar("SELECT to_jsonb(m) || jsonb_build_object('editable',clock_timestamp()-created_at<=interval '15 minutes')
+        FROM chat_messages m WHERE id=$1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?.ok_or(EXPIRED)?;
+    if bot.is_some() && (row["sender_id"] != user || row["via_bot_id"] != user) {
+        return Err(MISSING);
+    }
+    if (bot.is_none() && (row["sender_id"] != user || row["editable"] != true))
+        || (!recall && !row["recalled_at"].is_null())
+    {
+        return Err(EXPIRED);
+    }
+    if recall && row["recalled_at"].is_null() {
+        sqlx::query("UPDATE chat_messages SET body='',sticker_id=NULL,erp_link=NULL,reply_to_id=NULL,reply_markup=NULL,entities=NULL,
+            forwarded_from=NULL,mentions='{}',meta=NULL,search=''::tsvector,recalled_at=clock_timestamp() WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        for statement in [
+            "DELETE FROM chat_pins WHERE message_id=$1",
+            "DELETE FROM chat_polls WHERE message_id=$1",
+            "DELETE FROM chat_reactions WHERE message_id=$1",
+            "UPDATE chat_attachments SET revoked_at=now() WHERE message_id=$1",
+            "UPDATE chat_conversations SET pinned_message_id=NULL WHERE pinned_message_id=$1",
+        ] {
+            sqlx::query(statement).bind(id).execute(&mut *tx).await?;
+        }
+    }
+    if let Some(body) = body {
+        if row["kind"] != "text" {
+            return Err(INVALID);
+        }
+        mentions(&mut tx, &conv, user, &conversation, &member, body, None).await?;
+        sqlx::query("UPDATE chat_messages SET body=$2,search=to_tsvector('simple',$3),edited_at=clock_timestamp(),
+            erp_link=CASE WHEN $4 THEN $5::jsonb ELSE erp_link END WHERE id=$1")
+            .bind(id).bind(body).bind(normalized(body)).bind(link.is_some()).bind(link.flatten()).execute(&mut *tx).await?;
+    }
+    if !recall && let Some((_, markup)) = bot {
+        sqlx::query(
+            "UPDATE chat_messages SET edited_at=clock_timestamp(),
+            reply_markup=CASE WHEN $2 THEN $3::jsonb ELSE reply_markup END WHERE id=$1",
+        )
+        .bind(id)
+        .bind(markup.is_some())
+        .bind(markup.filter(|v| !v.is_null()))
+        .execute(&mut *tx)
+        .await?;
+    }
+    db::last_message(&mut tx, id).await?;
+    let result = message(&mut tx, id).await?.ok_or(INTERNAL)?;
+    tx.commit().await?;
+    if recall && files::delete_revoked(app, Some(id)).await.is_err() {
+        tracing::warn!("could not delete revoked upload");
+    }
+    notify(app, &conv, "chat").await;
+    Ok(result)
+}
+pub async fn mark_read(app: &State, user: &str, conv: &str, input: &Value) -> Result {
+    let number = seq(&input["seq"])?;
+    let mut tx = app.db.begin().await?;
+    let (conversation, _) = db::conversation(&mut tx, conv, user).await?;
+    if number > seq(&conversation["max_seq"])? {
+        return Err(INVALID);
+    }
+    let read: String = sqlx::query_scalar(
+        "UPDATE chat_members SET last_read_seq=GREATEST(last_read_seq,$3),marked_unread=false
+        WHERE conversation_id=$1 AND user_id=$2 RETURNING last_read_seq::text",
+    )
+    .bind(conv)
+    .bind(user)
+    .bind(number)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    notify(app, conv, "chat-read").await;
+    Ok(json!({"last_read_seq":read}))
+}
+pub async fn typing(app: &State, user: &str, conv: &str) -> Result {
+    let mut tx = app.db.begin().await?;
+    db::member(&mut tx, conv, user, true).await?;
+    rate_limit::typing(app, format!("chat-typing:{}", json!([conv, user]))).await?;
+    let users = db::members(&mut tx, conv)
+        .await?
+        .into_iter()
+        .filter(|id| id != user)
+        .collect();
+    tx.commit().await?;
+    realtime::signal(
+        app,
+        json!({"type":"chat-typing","conv":conv,"userId":user}),
+        users,
+    );
+    Ok(json!({"ok":true}))
+}
+
+async fn sender_status(tx: &mut PgConnection, rows: &mut [Value]) -> Result<()> {
+    let users: Vec<_> = rows
+        .iter()
+        .filter_map(|r| r["sender_id"].as_str().map(str::to_owned))
+        .collect();
+    let active: HashSet<String> = sqlx::query_scalar(
+        "SELECT id FROM chat_accounts WHERE id=ANY($1::text[]) AND status<>'locked'",
+    )
+    .bind(users)
+    .fetch_all(tx)
+    .await?
+    .into_iter()
+    .collect();
+    for row in rows {
+        row["sender_retired"] = json!(
+            matches!(row["kind"].as_str(), Some("text" | "sticker"))
+                && !row["sender_id"]
+                    .as_str()
+                    .is_some_and(|id| active.contains(id))
+        );
+    }
+    Ok(())
+}
+async fn without_hidden(tx: &mut PgConnection, user: &str, rows: &mut Vec<Value>) -> Result<()> {
+    let ids: Vec<_> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    let hidden: HashSet<String> = sqlx::query_scalar("SELECT message_id FROM chat_hidden_messages WHERE account_id=$1 AND message_id=ANY($2::text[])")
+        .bind(user).bind(&ids).fetch_all(tx).await?.into_iter().collect();
+    rows.retain(|v| !v["id"].as_str().is_some_and(|id| hidden.contains(id)));
+    Ok(())
+}
+pub async fn get_message(app: &State, user: &str, id: &str) -> Result {
+    let mut tx = app.db.begin().await?;
+    let conv = reference(&mut tx, id).await?;
+    db::member(&mut tx, &conv, user, true).await?;
+    let hidden: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_hidden_messages WHERE account_id=$1 AND message_id=$2)",
+    )
+    .bind(user)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if hidden {
+        return Err(MISSING);
+    }
+    let mut row = if let Some(mut row) = message(&mut tx, id).await? {
+        crate::reactions::attach(&mut tx, user, std::slice::from_mut(&mut row)).await?;
+        polls::attach(&mut tx, user, std::slice::from_mut(&mut row)).await?;
+        row
+    } else {
+        let archive: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(a) FROM chat_archives a WHERE conversation_id=$1
+            AND message_ids @> jsonb_build_array($2::text) LIMIT 1",
+        )
+        .bind(&conv)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(MISSING)?;
+        let mut row = None;
+        archive::read(app, &archive, |candidate: Value| {
+            if candidate["id"] == id {
+                row = Some(candidate);
+            }
+            Ok(())
+        })
+        .await?;
+        let mut row = row.ok_or(MISSING)?;
+        sender_status(&mut tx, std::slice::from_mut(&mut row)).await?;
+        row
+    };
+    read_status(&mut tx, &conv, std::slice::from_mut(&mut row)).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+pub async fn list_archive(app: &State, user: &str, conv: &str, query: &Value) -> Result {
+    let before = cursor(query, "before")?;
+    let mut tx = app.db.begin().await?;
+    db::member(&mut tx, conv, user, true).await?;
+    let archives: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(r) FROM (
+        SELECT a.s3_key,a.sha256,a.message_count,CASE WHEN $2::bigint IS NULL OR a.seq_to<$2 THEN a.seq_to
+            ELSE (SELECT max(seq) FROM unnest(a.message_seqs) AS seq WHERE seq<$2) END AS page_top
+        FROM chat_archives a WHERE a.conversation_id=$1 AND ($2::bigint IS NULL OR a.seq_from<$2)
+        ORDER BY page_top DESC LIMIT 2) r").bind(conv).bind(before).fetch_all(&mut *tx).await?;
+    let mut rows = VecDeque::with_capacity(100);
+    if let Some(first) = archives.first() {
+        let next = archives.get(1).and_then(|row| row["page_top"].as_i64());
+        archive::read(app, first, |candidate: Value| {
+            let number = seq(&candidate["seq"])?;
+            if before.is_none_or(|cursor| number < cursor) && next.is_none_or(|top| number > top) {
+                if rows.len() == 100 {
+                    rows.pop_front();
+                }
+                rows.push_back(candidate);
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    let next = rows.front().map(|row| row["seq"].clone());
+    let mut rows = Vec::from(rows);
+    without_hidden(&mut tx, user, &mut rows).await?;
+    sender_status(&mut tx, &mut rows).await?;
+    read_status(&mut tx, conv, &mut rows).await?;
+    tx.commit().await?;
+    Ok(json!({"messages":rows,"next_before":next}))
+}
+async fn match_archive_rows(
+    tx: &mut PgConnection,
+    query: &str,
+    batch: &mut Vec<Value>,
+    matched: &mut VecDeque<Value>,
+    limit: usize,
+) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let bodies: Vec<_> = batch
+        .iter()
+        .map(|row| str_field(row, "body").map(normalized))
+        .collect::<Result<_>>()?;
+    let indexes: HashSet<i64> = sqlx::query_scalar(
+        "SELECT idx FROM unnest($1::text[]) WITH ORDINALITY AS t(body,idx)
+        WHERE to_tsvector('simple',body) @@ plainto_tsquery('simple',$2)",
+    )
+    .bind(bodies)
+    .bind(query)
+    .fetch_all(tx)
+    .await?
+    .into_iter()
+    .collect();
+    for (index, row) in batch.drain(..).enumerate() {
+        if indexes.contains(&(index as i64 + 1)) {
+            if matched.len() == limit {
+                matched.pop_front();
+            }
+            matched.push_back(row);
+        }
+    }
+    Ok(())
+}
+pub async fn search(app: &State, user: &str, query: &Value) -> Result {
+    let q = normalized(text(&query["q"], 200, false)?.trim());
+    let conv = maybe_text(query.get("conversationId"), 200, false)?;
+    let limit = limit(query)?;
+    let archives = query["includeArchive"] == "1";
+    let mut tx = app.db.begin().await?;
+    if let Some(conv) = conv {
+        db::member(&mut tx, conv, user, true).await?;
+    }
+    if conv.is_none() && archives {
+        sqlx::query("SELECT 1 FROM chat_members WHERE user_id=$1 AND left_at IS NULL ORDER BY conversation_id FOR SHARE")
+            .bind(user).execute(&mut *tx).await?;
+    }
+    let mut rows: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m
+        JOIN chat_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 AND cm.left_at IS NULL
+        WHERE ($3::text IS NULL OR m.conversation_id=$3) AND m.recalled_at IS NULL AND m.kind<>'sticker'
+        AND {} AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$1 AND h.message_id=m.id)
+        AND m.search @@ plainto_tsquery('simple',$2) ORDER BY m.created_at DESC,m.id DESC LIMIT $4) row",db::MESSAGE,db::ELIGIBLE))
+        .bind(user).bind(&q).bind(conv).bind(limit).fetch_all(&mut *tx).await?;
+    if archives {
+        let parts: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(a) FROM chat_archives a JOIN chat_members cm
+            ON cm.conversation_id=a.conversation_id AND cm.user_id=$1 AND cm.left_at IS NULL
+            WHERE ($2::text IS NULL OR a.conversation_id=$2) AND {} ORDER BY a.month DESC,a.part DESC,a.id DESC LIMIT 24",db::ELIGIBLE))
+            .bind(user).bind(conv).fetch_all(&mut *tx).await?;
+        let mut archived_rows = Vec::new();
+        for part in parts {
+            let mut batch = Vec::with_capacity(128);
+            let mut matched = VecDeque::new();
+            let mut reader = archive::open(app, &part).await?;
+            while let Some(candidate) = reader.next_message().await? {
+                if candidate["recalled_at"].is_null() && candidate["kind"] != "sticker" {
+                    batch.push(candidate);
+                }
+                if batch.len() == 128 {
+                    match_archive_rows(&mut tx, &q, &mut batch, &mut matched, limit as usize)
+                        .await?;
+                }
+            }
+            match_archive_rows(&mut tx, &q, &mut batch, &mut matched, limit as usize).await?;
+            archived_rows.extend(matched);
+        }
+        sender_status(&mut tx, &mut archived_rows).await?;
+        rows.extend(archived_rows);
+    }
+    rows.sort_by(|a, b| {
+        let time = |value: &Value| {
+            value["created_at"]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.timestamp_millis())
+        };
+        time(b)
+            .cmp(&time(a))
+            .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
+    });
+    let mut seen = HashSet::new();
+    rows.retain(|row| seen.insert(row["id"].clone()));
+    without_hidden(&mut tx, user, &mut rows).await?;
+    rows.truncate(limit as usize);
+    tx.commit().await?;
+    Ok(json!({"messages":rows}))
+}
+pub async fn users(app: &State, query: &Value) -> Result {
+    let q = maybe_text(query.get("q"), 200, true)?
+        .unwrap_or_default()
+        .trim();
+    let offset = cursor(query, "offset")?.unwrap_or(0).min(i32::MAX as i64);
+    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(row) FROM (SELECT u.id,u.display_name AS name,u.department_name AS department,
+        u.avatar_key AS avatar,(u.status='locked') AS retired,CASE WHEN u.privacy->'show_phone'='true'::jsonb AND u.phone_verified_at IS NOT NULL THEN u.phone END AS phone
+        FROM chat_accounts u WHERE NOT u.is_bot AND u.status='active' AND (strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(COALESCE(u.department_name,'')),lower($1))>0)
+        ORDER BY retired,u.display_name,u.id LIMIT $2 OFFSET $3) row")
+        .bind(q).bind(limit(query)?).bind(offset).fetch_all(&app.db).await?;
+    for row in &mut rows {
+        row["avatar"] = json!(files::directory_avatar(app, row["avatar"].as_str()).await);
+    }
+    Ok(json!({"users":rows}))
+}
+pub async fn settings(app: &State) -> Result {
+    let mut settings: Value = sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(s) FROM (SELECT {SETTINGS} FROM chat_settings WHERE id='default') s"
+    ))
+    .fetch_one(&app.db)
+    .await?;
+    settings["gif_search_available"] =
+        json!(settings["gif_search_enabled"] == true && app.config.tenor);
+    Ok(settings)
+}
+pub async fn update_settings(app: &State, input: &Value) -> Result {
+    input_object(input)?;
+    let field = |camel, snake| {
+        input
+            .get(camel)
+            .filter(|v| !v.is_null())
+            .or_else(|| input.get(snake))
+    };
+    let days = field("archiveAfterDays", "archive_after_days")
+        .map(|v| {
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|n| *n >= 1)
+                .ok_or(INVALID)
+        })
+        .transpose()?;
+    Ok(sqlx::query_scalar(&format!("WITH s AS (UPDATE chat_settings SET archive_after_days=COALESCE($1,archive_after_days),
+        push_preview=COALESCE($2,push_preview),gif_search_enabled=COALESCE($3,gif_search_enabled),link_preview_enabled=COALESCE($4,link_preview_enabled)
+        WHERE id='default' RETURNING {SETTINGS}) SELECT to_jsonb(s) FROM s"))
+        .bind(days).bind(maybe_bool(field("pushPreview","push_preview"))?).bind(maybe_bool(field("gifSearchEnabled","gif_search_enabled"))?)
+        .bind(maybe_bool(input.get("linkPreviewEnabled"))?).fetch_one(&app.db).await?)
+}
+
+async fn write_pin(
+    tx: &mut PgConnection,
+    user: &str,
+    conv: &str,
+    id: &str,
+    add: bool,
+) -> Result<()> {
+    if !add {
+        sqlx::query("DELETE FROM chat_pins WHERE conversation_id=$1 AND message_id=$2")
+            .bind(conv)
+            .bind(id)
+            .execute(tx)
+            .await?;
+        return Ok(());
+    }
+    if !message_exists(tx, conv, id).await?
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE id=$1 AND recalled_at IS NOT NULL)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(MISSING);
+    }
+    let count = sqlx::query("INSERT INTO chat_pins(conversation_id,message_id,pinned_by)
+        SELECT $1,$2,$3 WHERE (SELECT count(*) FROM chat_pins WHERE conversation_id=$1)<10 ON CONFLICT DO NOTHING")
+        .bind(conv).bind(id).bind(user).execute(&mut *tx).await?.rows_affected();
+    if count == 0
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM chat_pins WHERE conversation_id=$1 AND message_id=$2)",
+        )
+        .bind(conv)
+        .bind(id)
+        .fetch_one(tx)
+        .await?
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+pub async fn pin(app: &State, user: &str, conv: &str, id: &str, add: bool) -> Result {
+    let mut tx = app.db.begin().await?;
+    let (conversation, member) = db::conversation(&mut tx, conv, user).await?;
+    if !matches!(
+        conversation["kind"].as_str(),
+        Some("group" | "channel" | "saved")
+    ) || member["role"] != "admin"
+    {
+        return Err(MEMBER);
+    }
+    write_pin(&mut tx, user, conv, id, add).await?;
+    tx.commit().await?;
+    notify(app, conv, "chat").await;
+    Ok(json!({"ok":true}))
+}
+
+pub async fn hide(app: &State, user: &str, conv: &str, input: &Value) -> Result {
+    let ids = ids(input, 100)?;
+    if ids.is_empty() {
+        return Err(INVALID);
+    }
+    let mut tx = app.db.begin().await?;
+    db::member(&mut tx, conv, user, true).await?;
+    for id in &ids {
+        if !message_exists(&mut tx, conv, id).await? {
+            return Err(MISSING);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO chat_hidden_messages(account_id,message_id)
+        SELECT $1,id FROM unnest($2::text[]) id ON CONFLICT DO NOTHING",
+    )
+    .bind(user)
+    .bind(ids)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    notify_users(app, conv, "chat", vec![user.to_owned()]);
+    Ok(json!({"ok":true}))
+}
+
+pub async fn unread_mentions(app: &State, user: &str) -> Result {
+    let rows: Vec<Value> = sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m JOIN chat_members cm
+        ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 AND cm.left_at IS NULL
+        WHERE {} AND m.seq>cm.last_read_seq AND m.recalled_at IS NULL AND m.mentions @> ARRAY[$1::text]
+        AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$1 AND h.message_id=m.id)
+        ORDER BY m.created_at DESC,m.id DESC LIMIT 100) row", db::MESSAGE,db::ELIGIBLE))
+        .bind(user).fetch_all(&app.db).await?;
+    Ok(json!({"messages":rows}))
+}
+
+pub async fn forward(app: &State, user: &str, source: &str, input: &Value) -> Result {
+    let target = text(&input["targetId"], 200, false)?;
+    let ids = ids(&input["messageIds"], 100)?;
+    if ids.is_empty() {
+        return Err(INVALID);
+    }
+    let mut tx = app.db.begin().await?;
+    lock_user(&mut tx, user).await?;
+    db::member(&mut tx, source, user, false).await?;
+    db::member(&mut tx, target, user, false).await?;
+    sqlx::query(
+        "SELECT id FROM chat_conversations WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE",
+    )
+    .bind([source, target].as_slice())
+    .execute(&mut *tx)
+    .await?;
+    db::member(&mut tx, source, user, true).await?;
+    let (conversation, member) = db::conversation(&mut tx, target, user).await?;
+    can_post(&mut tx, target, user, &conversation, &member).await?;
+    let mut rows: Vec<Value> = sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m
+        WHERE m.conversation_id=$1 AND m.id=ANY($2::text[]) FOR SHARE OF m) row",
+        db::MESSAGE
+    ))
+    .bind(source)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    let missing: HashSet<_> = ids
+        .iter()
+        .filter(|id| !rows.iter().any(|row| row["id"] == id.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        let archives: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(a) FROM chat_archives a WHERE conversation_id=$1 AND message_ids ?| $2::text[]")
+            .bind(source).bind(missing.iter().copied().collect::<Vec<_>>()).fetch_all(&mut *tx).await?;
+        for item in archives {
+            archive::read(app, &item, |row: Value| {
+                if row["id"].as_str().is_some_and(|id| missing.contains(id)) {
+                    rows.push(row);
+                }
+                Ok(())
+            })
+            .await?;
+        }
+    }
+    let count = rows.len();
+    if count != ids.len()
+        || rows.iter().any(|row| {
+            !row["recalled_at"].is_null() || matches!(row["kind"].as_str(), Some("system" | "call"))
+        })
+    {
+        return Err(INVALID);
+    }
+    if rows.iter().any(|row| row["kind"] == "poll")
+        && !matches!(
+            conversation["kind"].as_str(),
+            Some("group" | "department" | "channel" | "saved")
+        )
+    {
+        return Err(INVALID);
+    }
+    without_hidden(&mut tx, user, &mut rows).await?;
+    if rows.len() != count {
+        return Err(MISSING);
+    }
+    let mut ordered = rows
+        .into_iter()
+        .map(|row| Ok((seq(&row["seq"])?, row)))
+        .collect::<Result<Vec<_>>>()?;
+    ordered.sort_by_key(|(seq, _)| *seq);
+    let mut last_id = String::new();
+    let mut last_seq = 0;
+    for (_, row) in ordered {
+        let id = id();
+        let number: i64 = sqlx::query_scalar(
+            "UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$1 RETURNING max_seq",
+        )
+        .bind(target)
+        .fetch_one(&mut *tx)
+        .await?;
+        let origin = if row["forwarded_from"].is_null() {
+            json!({"sender_id":row["sender_id"],"sender_name":row["sender_name"],"date":row["created_at"]})
+        } else {
+            row["forwarded_from"].clone()
+        };
+        let body = str_field(&row, "body")?;
+        sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,sticker_id,meta,forwarded_from,search)
+            VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,to_tsvector('simple',$10))")
+            .bind(&id).bind(target).bind(number).bind(user).bind(str_field(&row,"kind")?).bind(body)
+            .bind(row["sticker_id"].as_str()).bind(row.get("meta").filter(|v|!v.is_null())).bind(origin)
+            .bind(normalized(body)).execute(&mut *tx).await?;
+        let original = str_field(&row, "id")?;
+        if row["kind"] == "poll" {
+            sqlx::query(
+                "INSERT INTO chat_polls(message_id,question,options,anonymous,multiple)
+                SELECT $1,question,options,anonymous,multiple FROM chat_polls WHERE message_id=$2",
+            )
+            .bind(&id)
+            .bind(original)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("INSERT INTO chat_attachments(id,conversation_id,message_id,uploaded_by,s3_key,file_name,file_size,mime_type,width,height,voice_duration)
+            SELECT gen_random_uuid()::text,$1,$2,$3,s3_key,file_name,file_size,mime_type,width,height,voice_duration
+            FROM chat_attachments WHERE conversation_id=$4 AND message_id=$5 AND revoked_at IS NULL")
+            .bind(target).bind(&id).bind(user).bind(source).bind(original).execute(&mut *tx).await?;
+        let message = message(&mut tx, &id).await?.ok_or(INTERNAL)?;
+        crate::bots::enqueue(&mut tx, &message, &conversation, user).await?;
+        last_id = id;
+        last_seq = number;
+    }
+    db::last_message(&mut tx, &last_id).await?;
+    sqlx::query("UPDATE chat_members SET archived=false WHERE conversation_id=$1 AND user_id<>$2 AND left_at IS NULL
+        AND archived AND (muted_until IS NULL OR muted_until<=now())").bind(target).bind(user).execute(&mut *tx).await?;
+    sqlx::query("UPDATE chat_members SET last_read_seq=$3 WHERE conversation_id=$1 AND user_id=$2")
+        .bind(target)
+        .bind(user)
+        .bind(last_seq)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    notify(app, target, "chat").await;
+    crate::push::message(app, target, &last_id, user);
+    Ok(json!({"count":count}))
+}

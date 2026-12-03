@@ -7,3 +7,4 @@ dist/
 *.tsbuildinfo
 coverage/
 server/public/uploads/
+server-rs/target/

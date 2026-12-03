@@ -1,0 +1,55 @@
+[package]
+name = "hlchat-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+scrypt = "0.11"
+md-5 = "0.10"
+hmac = "0.12"
+http-body-util = "0.1"
+sha2 = "0.10"
+sha1 = "0.10"
+p256 = { version = "0.13", features = ["ecdh"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+subtle = "2"
+base64 = "0.22"
+rand = "0.9"
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tower-http = { version = "0.6", features = ["limit", "trace", "set-header"] }
+async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tempfile = "3"
+percent-encoding = "2"
+unicode-normalization = "0.1"
+unicode-general-category = "1"
+chrono = "0.4"
+dotenvy = "0.15"
+redis = { version = "0.32", features = ["tokio-comp", "tokio-rustls-comp"], optional = true }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "rustls"], optional = true }
+emojis = "0.8"
+webauthn-rs-core = "0.5"
+serde_cbor_2 = "0.13"
+openssl = { version = "0.10.82", features = ["vendored"] }
+
+[features]
+default = ["redis", "s3"]
+redis = ["dep:redis"]
+s3 = ["dep:aws-sdk-s3"]
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

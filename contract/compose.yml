@@ -1,0 +1,11 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: hlchat
+      POSTGRES_PASSWORD: ${CONTRACT_DB_PASSWORD:?Set CONTRACT_DB_PASSWORD}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${CONTRACT_DB_PORT:-55432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data

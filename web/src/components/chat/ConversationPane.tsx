@@ -1,290 +1,36 @@
 import { ForwardDialog, conversationTitle } from './ChatBasics.tsx';
-import { PollCard } from './ChatPoll.tsx';
-import { VoicePlayer } from './ChatVoice.tsx';
-import { ChatLinkCard } from './ChatLinkCard.tsx';
 import type { CallMedia } from '../../services/chatCallProtocol.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Info, MoreHorizontal, Phone, PhoneCall, Pin, Search, Video } from 'lucide-react';
+import { ArrowLeft, Cloud, Info, MessageCircle, MoreHorizontal, Phone, PhoneCall, Pin, Search, Video } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
-import { chatApi, chatBasicsApi, chatBotApi, chatError, chatExpressionApi, type ChatConversation, type ChatMessage } from '../../services/chatApi.ts';
-import { erpRecordUrl, parseErpRecordLink, recordTabs, type ErpRecordLink } from '../../services/deepLink.ts';
+import { chatApi, chatBasicsApi, chatError, chatExpressionApi, type ChatConversation, type ChatMessage } from '../../services/chatApi.ts';
+import { parseErpRecordLink, type ErpRecordLink } from '../../services/deepLink.ts';
 import { useChatRealtime } from '../../services/chatRealtime.ts';
-import { fmtDate, fmtTime } from '../../utils/localeDate.ts';
-import { BottomSheet } from '../common/BottomSheet.tsx';
-import { showAlert, showConfirm, showPrompt } from '../common/dialogs.tsx';
-import { Composer, actionButton, iconButton } from './Composer.tsx';
+import { fmtDate } from '../../utils/localeDate.ts';
 import { ExpressionPanel } from './ExpressionPicker.tsx';
+import { ContentTabs, ConversationContent } from './ConversationContent.tsx';
+import type { ConversationContentKind } from '../../services/chatApi.ts';
+import { showAlert, showConfirm } from '../common/dialogs.tsx';
+import { Composer, actionButton, iconButton } from './Composer.tsx';
 import { EmojiPicker } from './EmojiPicker.tsx';
-import { ReactionChips, ReactionShortcuts, StickerImage } from './MessageReactions.tsx';
+import { ReactionShortcuts } from './MessageReactions.tsx';
 import { ChatAvatar } from './ChatAvatar.tsx';
-import { ChatMedia } from './ChatMedia.tsx';
 import { ConversationInfo } from './ChatDialogs.tsx';
 import { MessageSearch } from './MessageSearch.tsx';
 import { mergeMessages, messageGroups, messageText } from './chatModel.ts';
+import { EditMessageComposer } from './EditMessageComposer.tsx';
+import { MessageBubble } from './MessageBubble.tsx';
+import { useConversationHistory } from './useConversationHistory.ts';
 import { VirtualMessages } from './VirtualMessages.tsx';
 import type { ChatOutbox } from './useChatOutbox.ts';
-
-const pageSize = 50;
-
-function useHistory(conversation: string, revision: number, target: ChatMessage | null, lastMessage?: string) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [error, setError] = useState<unknown>(null);
-  const [olderError, setOlderError] = useState<unknown>(null);
-  const [ready, setReady] = useState(false);
-  const [olderBusy, setOlderBusy] = useState(false);
-  const [hasOlder, setHasOlder] = useState(true);
-  const [forced, setForced] = useState(0);
-  const loaded = useRef<ChatMessage[]>([]);
-  const archiveMode = useRef(Boolean(target?.archived));
-  const olderRequest = useRef<AbortController | null>(null);
-  const timeline = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
-  const reactionReload = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const reloadReactions = (id: string) => {
-    if (!loaded.current.some(message => message.id === id && !message.archived)) return;
-    if (reactionReload.current) return;
-    reactionReload.current = setTimeout(() => {
-      reactionReload.current = undefined;
-      setForced(value => value + 1);
-    }, 90);
-  };
-  useEffect(() => () => clearTimeout(reactionReload.current), []);
-
-  useEffect(() => () => olderRequest.current?.abort(), []);
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = async () => {
-      const first = loaded.current.find(message => !message.archived);
-      if (target) {
-        const upper = String(BigInt(target.seq) + 1n);
-        const result = target.archived
-          ? await chatApi.archive(conversation, upper, controller.signal)
-          : await chatApi.messages(conversation, { before: upper }, controller.signal);
-        return result.messages.map(message => target.archived ? { ...message, archived: true } : message);
-      }
-      if (!first) {
-        const recent = (await chatApi.messages(conversation, {}, controller.signal)).messages;
-        if (recent.length || loaded.current.length || !lastMessage) return recent;
-        const older = await chatApi.archive(conversation, undefined, controller.signal);
-        if (!controller.signal.aborted) {
-          archiveMode.current = true;
-          setHasOlder(Boolean(older.next_before));
-        }
-        return older.messages.map(message => ({ ...message, archived: true }));
-      }
-      const updates: ChatMessage[] = [];
-      let cursor = String(BigInt(first.seq) - 1n);
-      for (;;) {
-        const page = (await chatApi.messages(conversation, { after: cursor }, controller.signal)).messages;
-        updates.push(...page);
-        if (page.length < pageSize) return updates;
-        cursor = page.at(-1)!.seq;
-      }
-    };
-    load().then(incoming => {
-      if (controller.signal.aborted) return;
-      const retained = target ? [] : loaded.current.filter(message => message.archived);
-      const merged = mergeMessages(retained, incoming);
-      loaded.current = merged;
-      setMessages(merged);
-      setReady(true);
-      setError(null);
-    }).catch(error => { if (!controller.signal.aborted) setError(error); });
-    return () => controller.abort();
-  }, [conversation, revision, target, forced, lastMessage]);
-
-  const loadOlder = async () => {
-    if (!ready || olderRequest.current || !hasOlder) return;
-    const controller = new AbortController();
-    olderRequest.current = controller;
-    setOlderBusy(true);
-    setOlderError(null);
-    try {
-      const before = loaded.current[0]?.seq;
-      let incoming: ChatMessage[] = [];
-      if (!archiveMode.current) {
-        if (before) incoming = (await chatApi.messages(conversation, { before }, controller.signal)).messages;
-        if (incoming.length < pageSize) archiveMode.current = true;
-      }
-      if (archiveMode.current && incoming.length === 0) {
-        const result = await chatApi.archive(conversation, before, controller.signal);
-        incoming = result.messages.map(message => ({ ...message, archived: true }));
-        setHasOlder(Boolean(result.next_before));
-      }
-      if (controller.signal.aborted || !incoming.length) return;
-      if (loaded.current.length) atBottom.current = false;
-      loaded.current = mergeMessages(loaded.current, incoming);
-      setMessages(loaded.current);
-    } catch (error) { if (!controller.signal.aborted) setOlderError(error); }
-    finally {
-      olderRequest.current = null;
-      if (!controller.signal.aborted) setOlderBusy(false);
-    }
-  };
-
-  return { messages, ready, error, olderError, olderBusy, hasOlder, loadOlder, timeline, atBottom,
-    remove: (ids: string[]) => { loaded.current = loaded.current.filter(message => !ids.includes(message.id)); setMessages(loaded.current); },
-    reloadReactions, reload: () => setForced(value => value + 1),
-    jumpBottom: () => { if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight; atBottom.current = true; },
-  };
-}
-
-function MessageQuote({ id, conversation, revision, loaded, open }: {
-  id: string; conversation: string; revision: number; loaded?: ChatMessage; open: () => void;
-}) {
-  const t = useT();
-  const [fetched, setFetched] = useState<{ message: ChatMessage; revision: number }>();
-  const button = useRef<HTMLButtonElement>(null);
-  const quote = loaded ?? (fetched?.message.id === id && fetched.revision === revision ? fetched.message : undefined);
-  useEffect(() => {
-    if (quote || !button.current) return;
-    const controller = new AbortController();
-    const load = () => {
-      chatApi.message(id, controller.signal).then(message => {
-        if (!controller.signal.aborted && message.conversation_id === conversation) setFetched({ message, revision });
-      }).catch(() => {});
-    };
-    if (typeof IntersectionObserver === 'undefined') {
-      load();
-      return () => controller.abort();
-    }
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return;
-      observer.disconnect();
-      load();
-    });
-    observer.observe(button.current);
-    return () => { observer.disconnect(); controller.abort(); };
-  }, [id, conversation, quote, revision]);
-
-  return <button ref={button} type="button" className="mb-1 block min-h-10 w-full rounded-lg bg-white px-2 py-1 text-left text-xs text-slate-900" onClick={open}>
-    {quote?.sender_name && <span className="block truncate font-semibold">{t('chat.replyTo', { name: quote.sender_name })}</span>}
-    <span className="block truncate">{quote ? messageText(t, quote) || t('chat.attachment') : t('chat.quotedMessage')}</span>
-  </button>;
-}
-
-function MessageBubble({ message, revision, avatar, mine, showName, startGroup, quoted, highlight, openMenu, openRecord, flash, callBack, react, selected, toggleSelection, members, canClosePoll }: {
-  message: ChatMessage; revision: number; avatar?: string | null; mine: boolean; showName: boolean; startGroup: boolean; quoted?: ChatMessage;
-  selected?: boolean; toggleSelection?: () => void; members: ChatConversation['members']; canClosePoll: boolean;
-  highlight: boolean; openMenu: () => void; openRecord: (record: ErpRecordLink) => void; flash: (id: string) => void; callBack?: () => void; react: (emoji: string) => void;
-}) {
-  const t = useT();
-  const [more, setMore] = useState(false);
-  const toolbar = useRef<HTMLDivElement>(null);
-  const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
-  const cancel = () => { if (press.current) clearTimeout(press.current.timer); press.current = null; };
-  useEffect(() => cancel, []);
-  const external = !message.archived && !message.recalled_at && /https?:\/\/[^\s<>"']{1,2048}/i.exec(message.body)?.[0];
-  const linked = message.erp_link;
-  const parsed = linked && (!linked.code || (linked.type === 'production-plan-run' && !linked.planId))
-    ? parseErpRecordLink(message.body) : undefined;
-  const erp = parsed && parsed.type === linked?.type && parsed.id === linked.id ? { ...linked, ...parsed } : linked;
-  if (message.kind === 'call') {
-    const Icon = message.meta?.media === 'video' ? Video : Phone;
-    return <div id={'chat-message-' + message.id} className="mx-auto my-2 flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl bg-slate-100 px-3 py-1 text-sm">
-      <Icon size={17} className="shrink-0" /><span>{messageText(t, message)}</span>
-      {callBack && <button type="button" className={actionButton} onClick={callBack}>{t('chat.callBack')}</button>}
-    </div>;
-  }
-  if (message.kind === 'system') {
-    return <div id={'chat-message-' + message.id} className="mx-auto my-2 w-fit max-w-full rounded-full bg-slate-100 px-3 py-1 text-center text-xs [overflow-wrap:anywhere]">
-      {messageText(t, message)}
-    </div>;
-  }
-  const canReact = !message.archived && !message.recalled_at;
-  const sticker = message.kind === 'sticker' && !message.recalled_at ? message.sticker : null;
-  const name = message.sender_name || t('chat.unnamed');
-  const seen = Boolean(message.read_count);
-  return <article id={'chat-message-' + message.id}
-    className={'group relative flex min-w-0 items-end gap-1.5 ' + (mine ? 'justify-end ' : 'justify-start ') + (startGroup ? 'mt-3' : 'mt-1') + (selected ? ' rounded-lg bg-sky-100' : '')}
-    onPointerDown={event => {
-      if (event.pointerType === 'mouse' || (event.target as HTMLElement).closest('button,a')) return;
-      cancel();
-      press.current = { x: event.clientX, y: event.clientY, timer: setTimeout(openMenu, 520) };
-    }}
-    onPointerMove={event => { if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) cancel(); }}
-    onPointerCancel={cancel} onPointerUp={cancel} onPointerLeave={cancel}
-    onContextMenu={event => { if (!(event.target as HTMLElement).closest('a,button')) { event.preventDefault(); cancel(); openMenu(); } }}>
-    {toggleSelection && <button type="button" aria-label={t('chat.selectMessage')} aria-pressed={!!selected}
-      className={iconButton} onClick={toggleSelection}>{selected ? '✓' : '○'}</button>}
-    {!mine && showName && <span className="mb-1 grid w-7 shrink-0 place-items-center text-xs font-semibold" aria-hidden="true">
-      {startGroup && <ChatAvatar name={name} source={avatar} small />}
-    </span>}
-    {mine && !toggleSelection && <button type="button" className={iconButton + ' text-slate-600'} aria-label={t('chat.actions')} onClick={openMenu}><MoreHorizontal size={16} /></button>}
-    <div className={'min-w-0 max-w-[72%] sm:max-w-[75%] ' + (message.kind === 'voice' ? ' w-64' : '') + (mine ? ' text-right' : '')}>
-      {canReact && <div ref={toolbar} className={'absolute top-0 z-10 hidden -translate-y-[80%] max-w-full rounded-xl border border-slate-200 bg-white p-1 text-slate-900 shadow-md '
-        + (mine ? 'right-0 ' : 'left-0 ') + (more ? 'md:block' : 'md:group-hover:block md:group-focus-within:block')}>
-        <ReactionShortcuts react={react} more={() => setMore(true)} />
-        {more && <ExpressionPanel title={t('chat.reactions')} close={() => setMore(false)} anchor={toolbar} alignEnd={mine}>
-          <EmojiPicker reaction select={emoji => { setMore(false); react(emoji); }} />
-        </ExpressionPanel>}
-      </div>}
-      <div className={'rounded-2xl text-left text-sm [overflow-wrap:anywhere] '
-        + (sticker ? 'text-slate-900 ' : 'px-3 py-2 ' + (mine ? 'rounded-br-sm chat-chrome-fill text-white ' : 'rounded-bl-sm bg-slate-100 text-slate-900 '))
-        + (highlight ? 'ring-2 ring-sky-500' : '')}>
-        {!mine && ((showName && startGroup) || message.via_bot_id) && <p className="mb-0.5 text-xs font-bold">
-          {name}{message.sender_retired && ' ' + t('chat.retired')}
-          {message.via_bot_id && <span className="ml-1 rounded bg-slate-200 px-1 text-[0.6875rem]">{t('chat.botBadge')}</span>}
-        </p>}
-        {message.recalled_at ? <p className="italic">{t('chat.recalled')}</p> : <>
-          {message.forwarded_from && <p className="mb-1 text-xs font-semibold">
-            {t('chat.forwardedFrom', { name: message.forwarded_from.sender_name ?? t('chat.unnamed') })}
-          </p>}
-          {message.reply_to_id && <MessageQuote id={message.reply_to_id} conversation={message.conversation_id} revision={revision}
-            loaded={quoted} open={() => flash(message.reply_to_id!)} />}
-          {message.body && <p className="whitespace-pre-wrap">{message.body.split(/(https?:\/\/[^\s<>]+)/g).map((part, index) =>
-            index % 2 ? <a key={index} className="underline" href={part} target="_blank" rel="noopener noreferrer">{part}</a> : part
-          )}</p>}
-          {erp && Object.hasOwn(recordTabs, erp.type) && <a href={erpRecordUrl(erp)}
-            className="my-1 flex min-h-10 flex-col justify-center rounded-lg bg-white px-2 py-1 text-xs text-slate-900"
-            onClick={event => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              openRecord(erp);
-            }}><span className="font-semibold">{t(`chat.${erp.type}`)}</span><span className="truncate">{erp.code || erp.id}</span></a>}
-          {sticker && <StickerImage key={sticker.id} id={sticker.id} emoji={sticker.emoji} />}
-          {external && <ChatLinkCard id={message.id} url={external} />}
-          {message.poll && <PollCard message={message} members={members} canClose={canClosePoll} />}
-          {message.attachments?.map(file => message.kind === 'voice'
-            ? <VoicePlayer key={file.id} file={file} waveform={message.meta?.waveform} />
-            : <ChatMedia key={file.id} file={file} />)}
-          {message.reply_markup?.inline_keyboard.map((buttons, index) => <div key={index} className="mt-1 flex flex-wrap gap-1">
-            {buttons.map((button, position) => (
-              button.url && /^https?:\/\//i.test(button.url)
-                ? <a key={position} className={actionButton + ' inline-flex min-w-0 max-w-full items-center bg-white'}
-                  href={button.url} target="_blank" rel="noopener noreferrer">{button.text}</a>
-                : button.callback_data && !message.archived
-                  ? <button key={position} type="button" className={actionButton + ' min-w-0 max-w-full bg-white'}
-                    onClick={event => {
-                      const element = event.currentTarget;
-                      element.disabled = true;
-                      void chatBotApi.callback(message.id, button.callback_data)
-                        .catch(error => showAlert(chatError(t, error))).finally(() => { element.disabled = false; });
-                    }}>{button.text}</button>
-                  : null
-            ))}
-          </div>)}
-        </>}
-        <div className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-xs">
-          {message.archived && <span>{t('chat.archived')}</span>}
-          {message.edited_at && !message.recalled_at && <span>{t('chat.edited')}</span>}
-          <time dateTime={message.created_at}>{fmtTime(message.created_at)}</time>
-          {mine && <span title={seen ? (message.read_by?.map(person => person.name).join(', ') || t('chat.seenCount', { n: message.read_count! })) : t('chat.sent')}
-            aria-label={seen ? t('chat.seenCount', { n: message.read_count! }) : t('chat.sent')}>{seen ? '✓✓' : '✓'}</span>}
-        </div>
-      </div>
-      {canReact && !!message.reactions?.length && <ReactionChips id={message.id} values={message.reactions} react={react} />}
-    </div>
-    {!mine && !toggleSelection && <button type="button" className={iconButton + ' text-slate-600'} aria-label={t('chat.actions')} onClick={openMenu}><MoreHorizontal size={16} /></button>}
-  </article>;
-}
 
 export function ConversationPane({ row, rows, userId, revision, target, back, latest, initialReply, jump, refresh, outbox, openRecord, startCall }: {
   row: ChatConversation; rows: ChatConversation[]; userId: string; revision: number; target: ChatMessage | null; back: () => void; latest: (reply?: ChatMessage) => void; initialReply: ChatMessage | null;
   jump: (message: ChatMessage) => void; refresh: () => Promise<void>; outbox: ChatOutbox; startCall: (media: CallMedia) => void; openRecord: (record: ErpRecordLink) => void;
 }) {
   const t = useT();
-  const history = useHistory(row.id, revision, target, row.last_message?.id);
+  const history = useConversationHistory(row.id, revision, target, row.last_message?.id);
+  const [editing, setEditing] = useState<ChatMessage | null>(null);
   const [reply, setReply] = useState<ChatMessage | null>(initialReply);
   const [selection, setSelection] = useState<string[]>([]);
   const [forward, setForward] = useState<string[]>();
@@ -296,6 +42,13 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
     ids.length < 100 ? [...ids, id] : ids);
   const [menu, setMenu] = useState<string | null>(null);
   const [moreReactions, setMoreReactions] = useState(false);
+  const menuAnchor = useRef<HTMLElement>(null);
+  const headerAnchor = useRef<HTMLButtonElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const [contentTab, setContentTab] = useState<ConversationContentKind>('all');
+  const [findFiles, setFindFiles] = useState(false);
+  const browsing = row.kind === 'saved' && (contentTab !== 'all' || findFiles) && !target;
+  const [headerMenu, setHeaderMenu] = useState(false);
   const [info, setInfo] = useState(false);
   const [search, setSearch] = useState(false);
   const [revealedMessage, setRevealedMessage] = useState<{ id: string }>();
@@ -406,26 +159,42 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
   };
   const callCount = row.call_member_count ?? row.member_count;
   const canCall = !['saved','channel'].includes(row.kind) && callCount >= 2 && callCount <= 4 && !(row.kind === 'direct' && row.members.some(person => person.retired));
+  const peer = row.kind === 'direct' ? row.members.find(person => person.id !== userId) : undefined;
+  const title = conversationTitle(t, row);
   const dial = row.kind === 'direct' && row.member_count === 2 && row.callable_phone && /^[+][1-9][0-9]{1,14}$/.test(row.callable_phone) ? row.callable_phone : null;
   const names = typing.map(id => row.members.find(person => person.id === id)?.name).filter(Boolean).join(', ');
 
-  return <section className="flex h-full min-h-0 min-w-0 flex-col bg-white" aria-label={conversationTitle(t, row)}>
-    <header className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-slate-50 px-1 py-1 pt-[max(0.25rem,env(safe-area-inset-top))] sm:px-3">
+  return <section data-chat-pane className="flex h-full min-h-0 min-w-0 flex-col bg-white" aria-label={conversationTitle(t, row)}>
+    <header ref={header} className="flex shrink-0 items-center gap-0.5 border-b border-slate-200 bg-white px-1 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:gap-1 sm:px-3">
       <button type="button" className={iconButton + ' md:hidden'} aria-label={t('chat.back')} onClick={back}><ArrowLeft size={20} /></button>
-      {row.avatar_attachment_id && <ChatAvatar name={row.title || ''} attachmentId={row.avatar_attachment_id} small />}
-      <div className="min-w-0 flex-1">
-        <h2 className="truncate text-sm font-bold sm:text-base">{conversationTitle(t, row)}</h2>
-        <p className="truncate text-xs text-slate-600">{row.kind === 'direct' ? (row.members.some(person => person.id !== userId && person.retired) ? t('chat.retired') : t('chat.direct')) : row.kind === 'saved' ? '' : t('chat.memberCount', { n: row.member_count })}</p>
+      {row.kind === 'saved' ? <Cloud className="size-9 shrink-0 rounded-full bg-sky-100 p-2 text-sky-700" aria-hidden="true" /> :
+        <ChatAvatar id={peer?.id ?? row.id} name={title} source={peer?.avatar} attachmentId={row.avatar_attachment_id} />}
+      <div className="ml-1 min-w-0 flex-1">
+        <h2 className="truncate text-sm font-bold sm:text-base" title={title}>{title}</h2>
+        <p className="truncate text-xs text-slate-600">{row.kind === 'direct' ? (peer?.retired ? t('chat.retired') : t('chat.direct')) : row.kind === 'saved' ? t('chat.cloudDescription') : t('chat.memberCount', { n: row.member_count })}</p>
       </div>
       {canCall && <>
         <button type="button" className={iconButton} title={t('chat.callAudio')} aria-label={t('chat.callAudio')} onClick={() => startCall('audio')}><Phone size={18} /></button>
         <button type="button" className={iconButton} title={t('chat.callVideo')} aria-label={t('chat.callVideo')} onClick={() => startCall('video')}><Video size={18} /></button>
       </>}
-      {dial && <a className={iconButton} title={t('chat.callTelephone')} aria-label={t('chat.callTelephone')} href={'tel:' + dial}
+      {dial && <a className={iconButton + ' max-md:hidden'} title={t('chat.callTelephone')} aria-label={t('chat.callTelephone')} href={'tel:' + dial}
         onClick={event => { if (window.npcDesktop?.dial) { event.preventDefault(); window.npcDesktop.dial(dial); } }}><PhoneCall size={18} /></a>}
-      <button type="button" className={iconButton} aria-label={t('chat.searchMessages')} onClick={() => setSearch(true)}><Search size={18} /></button>
-      <button type="button" className={iconButton} aria-label={t('chat.conversationInfo')} onClick={() => setInfo(true)}><Info size={18} /></button>
+      <button type="button" className={iconButton + ' max-md:hidden'} aria-label={t('chat.searchMessages')} title={t('chat.searchMessages')} onClick={() => setSearch(true)}><Search size={18} /></button>
+      <button type="button" className={iconButton + ' max-md:hidden'} aria-label={t('chat.conversationInfo')} title={t('chat.conversationInfo')} onClick={() => setInfo(true)}><Info size={18} /></button>
+      <button ref={headerAnchor} type="button" className={iconButton + ' md:hidden'} aria-label={t('common.moreActions')} aria-expanded={headerMenu}
+        onClick={() => setHeaderMenu(true)}><MoreHorizontal size={20} /></button>
     </header>
+    {row.kind === 'saved' && !target && <div className="shrink-0 border-b border-slate-200 px-2 py-1 sm:px-3">
+      <div className="flex items-start gap-1">
+        <div className="min-w-0 flex-1"><ContentTabs tab={contentTab} select={tab => { setContentTab(tab); setFindFiles(false); }} /></div>
+        {contentTab === 'all' && <button type="button" aria-label={t('chat.findFileName')} aria-pressed={findFiles}
+          className={iconButton + (findFiles ? ' bg-slate-200' : '')} onClick={() => setFindFiles(value => !value)}><Search size={17} /></button>}
+      </div>
+    </div>}
+    {browsing ? <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
+      <ConversationContent id={row.id} kind={contentTab} revision={revision} />
+    </div> : <>
+
     {pinId && <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-slate-50 px-2">
       <button type="button" className="flex min-h-10 min-w-0 flex-1 items-center gap-2 text-left text-xs" onClick={() => flash(pinId)}>
         <Pin size={15} className="shrink-0" /><span className="truncate">{(currentPin && messageText(t, currentPin)) || t('chat.pinnedMessage')}</span>
@@ -443,7 +212,7 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
       <button type="button" className={actionButton} onClick={() => setSelection([])}>{t('common.cancel')}</button>
     </div>}
     {target && <button type="button" className={actionButton + ' m-2 shrink-0 self-end'} onClick={() => latest()}>{t('chat.backToLatest')}</button>}
-    <div ref={history.timeline} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 sm:px-4 [overflow-anchor:none]" onScroll={event => {
+    <div ref={history.timeline} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-2 pb-3 sm:px-5 [overflow-anchor:none]" onScroll={event => {
       const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
       const bottom = scrollHeight - scrollTop - clientHeight < 80;
       history.atBottom.current = bottom;
@@ -452,24 +221,27 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
     }}>
       <div>
         <div className="flex justify-center pt-2">
-          {history.ready && history.hasOlder && <button className={actionButton} disabled={history.olderBusy} onClick={() => void history.loadOlder()}>
+          {history.ready && history.hasOlder && <button className="min-h-11 rounded-full px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100" disabled={history.olderBusy} onClick={() => void history.loadOlder()}>
             {t(history.olderBusy ? 'chat.loading' : 'chat.older')}
           </button>}
         </div>
         {history.error != null || history.olderError != null ? <div className="space-y-1 py-2 text-center text-sm" role="alert">
           <p>{chatError(t, history.error ?? history.olderError)}</p>
           <button type="button" className={actionButton} onClick={history.olderError ? () => void history.loadOlder() : history.reload}>{t('chat.retry')}</button>
-        </div> : !history.ready || !messages.length ? <p className="p-4 text-center text-sm text-slate-600">{t(history.ready ? 'chat.noMessages' : 'chat.loading')}</p> : null}
-        <VirtualMessages rows={messages} timeline={history.timeline} atBottom={history.atBottom} targetId={target?.id} reveal={revealedMessage}
+        </div> : !history.ready || !messages.length ? <div className="px-4 py-10 text-center text-sm text-slate-600">
+          {history.ready && <MessageCircle size={30} className="mx-auto mb-3" aria-hidden="true" />}
+          <p>{t(history.ready ? 'chat.noMessages' : 'chat.loading')}</p>
+        </div> : null}
+        <VirtualMessages live={history.ready && !target} rows={messages} timeline={history.timeline} atBottom={history.atBottom} targetId={target?.id} reveal={revealedMessage}
           render={({ message, newDay, newGroup }) => <>
-          {newDay && <div className="my-3 text-center text-xs"><time className="rounded-full bg-slate-100 px-2.5 py-1">{fmtDate(message.created_at)}</time></div>}
-          <MessageBubble message={message} revision={revision} avatar={message.sender_id ? memberById.get(message.sender_id)?.avatar : undefined} mine={message.sender_id === userId} startGroup={newGroup} showName={row.kind !== 'direct' || !!message.sender_retired}
+          {newDay && <div className="my-4 flex items-center gap-3 text-xs text-slate-600 before:h-px before:flex-1 before:bg-slate-200 after:h-px after:flex-1 after:bg-slate-200"><time dateTime={message.created_at} className="rounded-full border border-slate-200 bg-white px-2.5 py-1">{fmtDate(message.created_at)}</time></div>}
+          <MessageBubble message={message} revision={revision} avatar={message.sender_id ? memberById.get(message.sender_id)?.avatar : undefined} mine={message.sender_id === userId} startGroup={newGroup}
             quoted={message.reply_to_id ? byId.get(message.reply_to_id) : undefined} highlight={(revealedMessage?.id ?? target?.id) === message.id}
             callBack={canCall && message.meta?.media ? () => startCall(message.meta!.media!) : undefined}
             selected={selection.includes(message.id)} toggleSelection={selection.length && !message.recalled_at &&
               !['system', 'call'].includes(message.kind) ? () => toggle(message.id) : undefined}
             members={row.members} canClosePoll={pinAdmin || message.sender_id === userId}
-            openMenu={() => setMenu(message.id)} react={emoji => void react(message, emoji)} flash={flash} openRecord={openRecord} />
+            openMenu={anchor => { menuAnchor.current = anchor; setMoreReactions(false); setMenu(message.id); }} react={emoji => void react(message, emoji)} flash={flash} openRecord={openRecord} />
         </>} />
         {!target && pending.filter(entry => !clientIds.has(entry.id)).map(entry => <div key={entry.id} className="mt-2 ml-auto w-fit max-w-[83%] rounded-2xl chat-chrome-fill px-3 py-2 text-sm text-white [overflow-wrap:anywhere]">
           <p className="whitespace-pre-wrap">{entry.draft.body || (entry.draft.stickerId ? t('chat.sticker') : entry.gifToken ? t('chat.gif') : entry.draft.poll?.question ?? (entry.draft.waveform ? t('chat.voiceMessage') : ''))}</p>
@@ -486,13 +258,36 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
     {!nearBottom && !target && <button type="button" className={actionButton + ' mx-2 mb-1 self-end'} onClick={history.jumpBottom}>{t('chat.backToLatest')}</button>}
     {names && <p className="shrink-0 truncate px-3 py-1 text-xs text-slate-600" role="status">{t('chat.typing', { name: names })}</p>}
     {!posting && <p className="shrink-0 border-t border-slate-200 p-2 text-center text-xs text-slate-600">{t('chat.channelReadOnly')}</p>}
-    {!target && posting && <Composer row={row} userId={userId} hasBots={row.members.some(person => person.is_bot && !person.retired)} group={row.kind !== 'direct'} reply={reply} cancelReply={() => setReply(null)}
-      send={(body, files, expression) => { history.jumpBottom(); outbox.send(row.id, body, files, reply?.id, expression); setReply(null); }} />}
-    {info && <ConversationInfo row={row} userId={userId} refresh={refresh} onClose={() => setInfo(false)} leave={() => { setInfo(false); back(); }} />}
+    </>}
+    {!target && posting && <div className="shrink-0" hidden={!!editing}><Composer row={row} userId={userId} hasBots={row.members.some(person => person.is_bot && !person.retired)} group={row.kind !== 'direct'} reply={reply} cancelReply={() => setReply(null)}
+      send={(body, files, expression) => {
+        setContentTab('all');
+        setFindFiles(false);
+        history.jumpBottom();
+        outbox.send(row.id, body, files, reply?.id, expression);
+        setReply(null);
+      }} /></div>}
+    {editing && <EditMessageComposer key={editing.id} message={editing} cancel={() => setEditing(null)} save={body => {
+      setEditing(null);
+      void guard(() => chatApi.edit(editing.id, body, parseErpRecordLink(body) ?? null));
+    }} />}
+    {headerMenu && <ExpressionPanel title={t('common.moreActions')} anchor={headerAnchor} bar={header} compact close={() => setHeaderMenu(false)}>
+      <div className="grid gap-2" aria-label={t('common.moreActions')}>
+        <button type="button" className={actionButton} onClick={() => { setHeaderMenu(false); setSearch(true); }}>{t('chat.searchMessages')}</button>
+        <button type="button" className={actionButton} onClick={() => { setHeaderMenu(false); setInfo(true); }}>{t('chat.conversationInfo')}</button>
+        {dial && <a className={actionButton + ' flex items-center justify-center'} href={'tel:' + dial}
+          onClick={event => {
+            setHeaderMenu(false);
+            if (window.npcDesktop?.dial) { event.preventDefault(); window.npcDesktop.dial(dial); }
+          }}>{t('chat.callTelephone')}</a>}
+        <button type="button" className={actionButton} onClick={() => setHeaderMenu(false)}>{t('common.close')}</button>
+      </div>
+    </ExpressionPanel>}
+    {info && <ConversationInfo revision={revision} row={row} userId={userId} refresh={refresh} onClose={() => setInfo(false)} leave={() => { setInfo(false); back(); }} />}
     {search && <MessageSearch conv={row.id} onClose={() => setSearch(false)} open={message => { setSearch(false); jump(message); }} />}
     {forward && <ForwardDialog rows={rows} source={row.id} ids={forward} close={() => setForward(undefined)}
       sent={() => { setForward(undefined); setSelection([]); history.reload(); void refresh(); }} />}
-    {actionable && <BottomSheet desktop="center" onClose={closeMenu} panelClass="max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] text-slate-900 md:w-[min(24rem,95vw)] md:rounded-2xl">
+    {actionable && <ExpressionPanel title={t('chat.actions')} anchor={menuAnchor} widthRem={24} compact close={closeMenu}>
       <div data-sheet-scroll className="grid gap-1 p-3" aria-label={t('chat.actions')}>
         {!actionable.archived && !actionable.recalled_at &&
           (moreReactions ? <EmojiPicker reaction select={emoji => { closeMenu(); void react(actionable, emoji); }} />
@@ -505,10 +300,7 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
           }}>{t('chat.copy')}</button>}
           {editAllowed && actionable.body && <button className={actionButton} onClick={() => {
             closeMenu();
-            void (async () => {
-              const body = await showPrompt(t('chat.edit'), { defaultValue: actionable.body, multiline: true, validate: value => Array.from(value).length > 4000 ? t('chat.invalid') : null });
-              if (body !== null && body.trim() && body !== actionable.body) await guard(() => chatApi.edit(actionable.id, body, parseErpRecordLink(body) ?? null));
-            })();
+            setEditing(actionable);
           }}>{t('chat.edit')}</button>}
           {editAllowed && <button className={actionButton} onClick={() => {
             closeMenu();
@@ -531,8 +323,7 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
             {actionable.read_by?.length ? <span className="block">{actionable.read_by.map(person => person.name).join(', ')}</span> : null}
           </p>}
         </>}
-        <button className={actionButton} onClick={closeMenu}>{t('common.close')}</button>
       </div>
-    </BottomSheet>}
+    </ExpressionPanel>}
   </section>;
 }

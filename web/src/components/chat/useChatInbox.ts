@@ -12,6 +12,8 @@ declare global {
     npcDesktop?: {
       isDesktop: true;
       setInCall?: (active: boolean) => void;
+      onTransitionEffects?: (callback: (value: 'off' | 'on') => void) => () => void;
+      setTransitionEffectsState?: (enabled: boolean) => void;
       incomingCall?: () => void;
       dial?: (phone: string) => void;
       setBadge: (count: number) => void;

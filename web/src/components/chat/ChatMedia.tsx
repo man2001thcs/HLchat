@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import { FileText, Image as ImageIcon, Pause, Play } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
 import { chatApi, chatError, type ChatAttachment } from '../../services/chatApi.ts';
-import { prefersReducedMotion, usePreferences } from '../../services/preferenceStore.ts';
+import { useReducedMotion } from '../../services/preferenceStore.ts';
 import { Modal } from './ChatModal.tsx';
 import { actionButton } from './Composer.tsx';
+
+function fileSize(bytes: number, locale: string) {
+  const unit = bytes >= 1024 * 1024 ? 'megabyte' : 'kilobyte';
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, maximumFractionDigits: 1 })
+    .format(bytes / (unit === 'megabyte' ? 1024 * 1024 : 1024));
+}
 
 const images = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
 
 function ChatAnimation({ file }: { file: ChatAttachment }) {
   const t = useT();
-  usePreferences();
-  const [, refreshMotion] = useState(0);
-  const reduced = prefersReducedMotion();
+  const reduced = useReducedMotion();
   const [override, setOverride] = useState<boolean>();
   const playing = override ?? !reduced;
   const [url, setUrl] = useState('');
@@ -20,12 +24,6 @@ function ChatAnimation({ file }: { file: ChatAttachment }) {
   const video = useRef<HTMLVideoElement>(null);
   const mp4 = file.mime_type === 'video/mp4';
 
-  useEffect(() => {
-    const query = matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => refreshMotion(count => count + 1);
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
   useEffect(() => { setOverride(undefined); }, [reduced]);
   useEffect(() => {
     if (!playing || url) return;
@@ -52,6 +50,7 @@ function ChatAnimation({ file }: { file: ChatAttachment }) {
       aria-label={t(playing ? 'chat.gifPause' : 'chat.gifPlay')}>
       {playing ? <Pause size={16} /> : <Play size={16} />}<span className="truncate">{t(playing ? 'chat.gifPause' : 'chat.gifPlay')}</span>
     </button>
+    <p className="mt-1 truncate text-xs">{file.file_name} · {fileSize(file.file_size, document.documentElement.lang)}</p>
     {error != null && <p className="text-xs" role="alert">{chatError(t, error)}</p>}
   </div>;
 }
@@ -93,10 +92,16 @@ function ChatFile({ file }: { file: ChatAttachment }) {
     finally { setBusy(false); }
   };
   return <div className="my-1 min-w-0">
-    <button type="button" disabled={busy} className={actionButton + ' flex max-w-full items-center gap-2 bg-white text-left text-slate-900'}
+    <button type="button" disabled={busy} className="flex min-h-11 w-fit max-w-full flex-col items-start gap-2 rounded-xl border border-slate-200 bg-white p-2 text-left text-xs text-slate-900 hover:bg-slate-50"
       aria-label={t(image ? 'chat.viewImage' : 'chat.download', { name: file.file_name })} onClick={() => void open()}>
-      {preview ? <span className="block"><img src={preview} alt={file.file_name} loading="lazy" onError={() => setPreview('')} className="max-h-48 max-w-full rounded object-contain" /></span>
-        : <>{image ? <ImageIcon size={17} className="shrink-0" /> : <FileText size={17} className="shrink-0" />}<span className="truncate">{file.file_name}</span></>}
+      {preview && <img src={preview} alt="" loading="lazy" onError={() => setPreview('')} className="max-h-48 max-w-full rounded-lg object-contain" />}
+      <span className="flex max-w-full min-w-0 items-center gap-2">
+        {image ? <ImageIcon size={17} className="shrink-0" /> : <FileText size={17} className="shrink-0" />}
+        <span className="min-w-0">
+          <span className="block truncate font-semibold">{file.file_name}</span>
+          <span className="block text-slate-600">{fileSize(file.file_size, document.documentElement.lang)}</span>
+        </span>
+      </span>
     </button>
     {error != null && <p className="text-xs" role="alert">{chatError(t, error)}</p>}
     {full && <Modal fullScreen title={file.file_name} onClose={() => setFull('')}>

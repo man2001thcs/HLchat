@@ -13,7 +13,7 @@ import { useChatOutbox } from '../components/chat/useChatOutbox.ts';
 import { useChatSession } from '../components/chat/useChatSession.ts';
 import { chatAuthApi, chatError, clearChatSession } from '../services/chatApi.ts';
 import { erpRecordUrl } from '../services/deepLink.ts';
-import { playNotifySound, reloadLocalPreferences } from '../services/preferenceStore.ts';
+import { playNotifySound, prefersReducedMotion, reloadLocalPreferences, setLocalPreferences, usePreferences } from '../services/preferenceStore.ts';
 import { ChatPwaActions } from './ChatPwaActions.tsx';
 import { DisplaySettings } from './DisplaySettings.tsx';
 import { isConversationId, postEmbedMessage, readErpMessage } from './embedBridge.ts';
@@ -24,6 +24,20 @@ export function ChatApp() {
   const t = useT();
   const height = useVisualHeight();
   const desktop = Boolean(window.npcDesktop?.isDesktop);
+  const { reduceMotion } = usePreferences();
+  useEffect(() => {
+    if (embedded) return;
+    return window.npcDesktop?.onTransitionEffects?.(value => {
+      if (value === 'off' || value === 'on') setLocalPreferences({ reduceMotion: value });
+    });
+  }, []);
+  useEffect(() => {
+    if (embedded) return;
+    const report = () => window.npcDesktop?.setTransitionEffectsState?.(!prefersReducedMotion());
+    report();
+    window.addEventListener('hlchat:motion-change', report);
+    return () => window.removeEventListener('hlchat:motion-change', report);
+  }, [reduceMotion]);
   const [owner, setOwner] = useState<string>();
   const [display, setDisplay] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
@@ -101,11 +115,12 @@ export function ChatApp() {
     {lock.error != null && <button className="ml-2 min-h-10 underline" onClick={() => void chatAuthApi.logout()}>{t('chat.signOut')}</button>}
   </div>;
   return <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-white text-slate-900" style={{ height }}>
-    {!embedded && <header className="chat-chrome-fill flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-white">
-      <h1 className="text-lg font-bold sm:text-xl">{t('chat.title')}</h1>
+    {!embedded && <header className={'flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 pt-[max(0.25rem,env(safe-area-inset-top))] '
+      + (account ? 'chat-chrome-fill justify-between text-white' : 'justify-end bg-slate-50 text-slate-700')}>
+      {account && <h1 className="text-lg font-bold sm:text-xl">{t('chat.title')}</h1>}
       <div className="flex items-center gap-1">
       {!desktop && <ChatPwaActions signedIn={!!account} />}
-      <button type="button" className="inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-lg px-2 text-sm font-semibold hover:bg-white/10"
+      <button type="button" className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-lg px-2 text-sm font-semibold hover:bg-white/10"
         aria-label={t('prefs.title')} aria-pressed={display} onClick={() => setDisplay(value => !value)}>
         <Settings size={18} /><span className="hidden sm:inline">{t('prefs.title')}</span>
       </button>

@@ -24,6 +24,17 @@ if (local) {
 
   contextBridge.exposeInMainWorld('npcDesktop', {
     isDesktop: true,
+    onTransitionEffects(callback) {
+      if (typeof callback !== 'function') return;
+      const receive = (_event, value) => {
+        if (value === 'off' || value === 'on') callback(value);
+      };
+      ipcRenderer.on('chat:set-transition-effects', receive);
+      return () => { ipcRenderer.removeListener('chat:set-transition-effects', receive); };
+    },
+    setTransitionEffectsState(enabled) {
+      if (typeof enabled === 'boolean') ipcRenderer.send('chat:transition-effects-state', enabled);
+    },
     setInCall(active) { inCall = active === true; },
     incomingCall: () => ipcRenderer.send('chat:incoming-call'),
     dial(phone) {

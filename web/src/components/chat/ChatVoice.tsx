@@ -93,7 +93,7 @@ export function VoiceRecorder({ send }: { send: (file: File, waveform: number[])
   };
   return <div className="flex shrink-0 items-center">
     {active && <button type="button" className={control} onClick={() => finish(true)} aria-label={t('common.cancel')}><X size={16} /></button>}
-    <button type="button" className={control + ' touch-none ' + (active ? 'text-rose-700' : '')} aria-label={t('chat.voiceRecord')} aria-pressed={active}
+    <button type="button" className={control + ' min-h-11 min-w-11 rounded-full touch-none ' + (active ? 'text-rose-700' : '')} aria-label={t('chat.voiceRecord')} aria-pressed={active}
       title={t('chat.voiceRecord')} onPointerDown={event => {
         if (event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);

@@ -1,3 +1,4 @@
+import { ConversationContentBrowser } from './ConversationContent.tsx';
 import { conversationTitle } from './ChatBasics.tsx';
 import { Camera } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -90,8 +91,8 @@ export function CreateConversation({ userId, onClose, created }: { userId: strin
   </Modal>;
 }
 
-export function ConversationInfo({ row, userId, onClose, refresh, leave }: {
-  row: ChatConversation; userId: string; onClose: () => void; refresh: () => Promise<void>; leave: () => void;
+export function ConversationInfo({ row, userId, onClose, refresh, leave, revision }: {
+  row: ChatConversation; userId: string; revision?: number; onClose: () => void; refresh: () => Promise<void>; leave: () => void;
 }) {
   const t = useT();
   const [title, setTitle] = useState(row.title || '');
@@ -111,7 +112,7 @@ export function ConversationInfo({ row, userId, onClose, refresh, leave }: {
     if (!await showConfirm(t(person.id === userId ? 'chat.confirmLeave' : 'chat.confirmRemove', { name: person.name }))) return;
     await act(() => chatApi.members(row.id, { memberIds: [person.id] }, true), person.id === userId ? leave : undefined);
   };
-  return <Modal title={row.kind === 'direct' ? t('chat.conversationInfo') : t('chat.groupInfo')} onClose={() => { if (!busy) onClose(); }}
+  return <Modal title={t(group ? 'chat.groupInfo' : 'chat.conversationInfo')} onClose={() => { if (!busy) onClose(); }}
     footer={
       <>
         {row.kind !== 'saved' && <><button type="button" disabled={busy} className={actionButton} onClick={() => void act(() => chatApi.me(row.id, { pinned: !row.pinned }))}>{t(row.pinned ? 'chat.unpinConversation' : 'chat.pinConversation')}</button>
@@ -125,6 +126,8 @@ export function ConversationInfo({ row, userId, onClose, refresh, leave }: {
       </>
     }>
     <h2 className="text-sm font-bold sm:text-base [overflow-wrap:anywhere]">{conversationTitle(t, row)}</h2>
+    {row.kind === 'saved' && <p className="text-sm text-slate-600">{t('chat.cloudDescription')}</p>}
+    <ConversationContentBrowser id={row.id} revision={revision} />
     <label className="block text-sm">{t('chat.mute')}
       <select className={field} value={isMuted(row) ? 'active' : '0'} disabled={busy} onChange={event => {
         const value = event.target.value;

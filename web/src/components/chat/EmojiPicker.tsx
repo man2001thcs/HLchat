@@ -17,6 +17,7 @@ const EmojiGrid = lazy(async () => {
   const { default: data } = await import('./emoji/emojiData.ts');
   return { default: function EmojiGrid({ select, reaction }: { select: (value: string) => void; reaction: boolean }) {
     const t = useT();
+    const [label, setLabel] = useState('');
     const [query, setQuery] = useState('');
     const [category, setCategory] = useState(0);
     const [limit, setLimit] = useState(240);
@@ -49,18 +50,19 @@ const EmojiGrid = lazy(async () => {
         </section>}
         <nav className="flex gap-1 overflow-x-auto" data-no-swipe aria-label={t('chat.emoji')}>
           {categories.map((key, index) => <button key={key} type="button" aria-pressed={category === index}
-            className={'min-h-10 shrink-0 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 ' + (category === index ? 'bg-slate-100' : '')}
+            className={'min-h-[44px] shrink-0 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 ' + (category === index ? 'bg-slate-100' : '')}
             onClick={() => { setCategory(index); setLimit(240); setVariants(null); }}>{t(`chat.emojiGroups.${key}`)}</button>)}
         </nav>
       </>}
+      <p className="min-h-5 truncate text-xs text-slate-600" aria-hidden="true">{label || '\u00a0'}</p>
       <div className="flex flex-wrap">
         {results.slice(0, limit).map(([name, , glyphs]) => {
           const matches = glyphs.filter(valid);
           const first = matches.find(glyph => glyph === query.trim()) ?? matches[0];
           if (!first) return null;
           return <div key={first} className={variants === first ? 'basis-full rounded-lg bg-slate-50' : 'relative'}>
-            <button type="button" className={iconButton + ' text-xl'} title={name} aria-label={name} onClick={() => pick(first)}>{first}</button>
-            {matches.length > 1 && <button type="button" aria-expanded={variants === first} title={t('chat.emojiVariants')}
+            <button type="button" className={iconButton + ' text-xl'} aria-label={name} onPointerEnter={() => setLabel(name)} onPointerLeave={() => setLabel('')} onFocus={() => setLabel(name)} onBlur={() => setLabel('')} onClick={() => pick(first)}>{first}</button>
+            {matches.length > 1 && <button type="button" aria-expanded={variants === first}
               aria-label={t('chat.emojiVariants') + ' · ' + name} className={iconButton + ' text-xs text-slate-600'}
               onClick={() => setVariants(variants === first ? null : first)}>▾</button>}
             {variants === first && matches.slice(1).map(glyph => <button key={glyph} type="button" className={iconButton + ' text-xl'}

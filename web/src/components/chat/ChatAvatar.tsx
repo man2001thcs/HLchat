@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { chatApi } from '../../services/chatApi.ts';
 
-export function ChatAvatar({ name, source, attachmentId, small = false }: {
-  name: string; source?: string | null; attachmentId?: string | null; small?: boolean;
+const avatarColors = ['bg-blue-700', 'bg-violet-700', 'bg-emerald-700', 'bg-rose-700',
+  'bg-sky-700', 'bg-teal-700', 'bg-indigo-700', 'bg-orange-700'];
+
+export function ChatAvatar({ id, name, source, attachmentId, small = false, online }: {
+  id?: string; online?: boolean; name: string; source?: string | null; attachmentId?: string | null; small?: boolean;
 }) {
   const [signed, setSigned] = useState<{ id: string; url: string }>();
   const [failed, setFailed] = useState('');
@@ -15,8 +18,12 @@ export function ChatAvatar({ name, source, attachmentId, small = false }: {
     return () => controller.abort();
   }, [attachmentId]);
   const url = source ?? (signed?.id === attachmentId ? signed?.url : undefined);
-  return <span aria-hidden="true" className={'grid shrink-0 place-items-center overflow-hidden rounded-full bg-slate-200 font-semibold text-slate-900 ' + (small ? 'h-7 w-7 text-xs' : 'h-10 w-10 text-sm')}>
-    {url && failed !== url ? <img src={url} alt="" className="h-full w-full object-cover" onError={() => setFailed(url)} />
+  let hash = 0;
+  for (const character of id ?? name) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
+  return <span aria-hidden="true" className={'relative inline-grid shrink-0 place-items-center rounded-full font-semibold text-white '
+    + avatarColors[hash % avatarColors.length] + (small ? ' size-7 text-xs' : ' size-11 text-sm')}>
+    {url && failed !== url ? <img src={url} alt="" className="size-full rounded-full object-cover" onError={() => setFailed(url)} />
       : Array.from(name.trim())[0]?.toLocaleUpperCase() || '•'}
+    {online && <span className="absolute bottom-0 right-0 size-3 rounded-full border-2 border-white bg-emerald-600" />}
   </span>;
 }

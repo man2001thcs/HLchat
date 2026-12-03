@@ -84,7 +84,7 @@ export function ChatBotSettings() {
     {failure != null && <p role="alert" className="text-rose-700">{chatError(t, failure)}</p>}
     <ul className="divide-y divide-slate-200">
       {bots.map(bot => <li key={bot.id} className="flex min-w-0 items-center gap-2 py-2">
-        <ChatAvatar name={bot.display_name} source={bot.avatar} />
+        <ChatAvatar id={bot.id} name={bot.display_name} source={bot.avatar} />
         <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <p className="font-semibold">{bot.display_name} <span className="text-xs text-slate-600">@{bot.username}</span></p>
           {bot.description && <p className="text-xs text-slate-600">{bot.description}</p>}

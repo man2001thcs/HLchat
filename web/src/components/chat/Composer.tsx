@@ -1,18 +1,19 @@
 import { VoiceRecorder } from './ChatVoice.tsx';
 import { CreatePoll } from './ChatPoll.tsx';
-import { BottomSheet } from '../common/BottomSheet.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Paperclip, Send, Smile, X } from 'lucide-react';
+import { BarChart3, Camera, FileText, Image, Paperclip, Send, Smile, X } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
 import { chatApi, chatBotApi, chatError, type ChatBotCommands, type ChatMessage, type ChatExpression, type ChatConversation } from '../../services/chatApi.ts';
 import { parseErpRecordLink } from '../../services/deepLink.ts';
-import { ExpressionPicker } from './ExpressionPicker.tsx';
+import { ExpressionPanel, ExpressionPicker } from './ExpressionPicker.tsx';
 import { messageText } from './chatModel.ts';
 import { showAlert } from '../common/dialogs.tsx';
 
-export const iconButton = 'inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100';
-export const field = 'min-h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
-export const actionButton = 'min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50';
+export const iconButton = 'inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full hover:bg-slate-100 sm:min-h-10 sm:min-w-10';
+export const field = 'min-h-[44px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
+export const actionButton = 'min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50';
+
+const attachmentTile = 'flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 p-2 text-center text-xs font-semibold hover:bg-slate-100';
 
 export function Composer({ row, userId, hasBots, group, reply, cancelReply, send }: {
   row: ChatConversation; userId: string; hasBots: boolean; group: boolean; reply: ChatMessage | null; cancelReply: () => void;
@@ -29,6 +30,8 @@ export function Composer({ row, userId, hasBots, group, reply, cancelReply, send
   const dirty = useRef(false);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const persisted = useRef<Promise<unknown>>(Promise.resolve());
+  const composer = useRef<HTMLDivElement>(null);
+  const attachmentAnchor = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const persist = () => {
     clearTimeout(draftTimer.current);
@@ -106,6 +109,37 @@ export function Composer({ row, userId, hasBots, group, reply, cancelReply, send
     }
     setFiles([...files, ...selected]);
   };
+  const addDroppedFiles = useRef(addFiles);
+  addDroppedFiles.current = addFiles;
+  useEffect(() => {
+    const pane = composer.current?.closest('[data-chat-pane]');
+    const dragOver = (event: Event) => {
+      const transfer = (event as DragEvent).dataTransfer;
+      if (transfer?.types.includes('Files') && composer.current?.offsetWidth) event.preventDefault();
+    };
+    const drop = (event: Event) => {
+      const transfer = (event as DragEvent).dataTransfer;
+      if (!transfer?.files.length || !composer.current?.offsetWidth) return;
+      event.preventDefault();
+      addDroppedFiles.current(Array.from(transfer.files));
+    };
+    pane?.addEventListener('dragover', dragOver);
+    pane?.addEventListener('drop', drop);
+    return () => {
+      pane?.removeEventListener('dragover', dragOver);
+      pane?.removeEventListener('drop', drop);
+    };
+  }, []);
+  const chooseFile = (mode: 'media' | 'file' | 'camera') => {
+    const picker = fileInput.current;
+    if (!picker) return;
+    picker.accept = mode === 'media' ? 'image/*,video/*' : mode === 'camera' ? 'image/*' : '';
+    picker.multiple = mode !== 'camera';
+    if (mode === 'camera') picker.setAttribute('capture', 'environment');
+    else picker.removeAttribute('capture');
+    setAttachmentMenu(false);
+    picker.click();
+  };
   const typingAt = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (reply && matchMedia('(min-width: 768px)').matches) input.current?.focus(); }, [reply]);
@@ -129,75 +163,84 @@ export function Composer({ row, userId, hasBots, group, reply, cancelReply, send
   };
 
   const record = parseErpRecordLink(body);
-  return <><form onSubmit={submit} className="shrink-0 border-t border-slate-200 bg-white px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-3">
-    {(all || !!matchingMembers.length) && <ul className="mb-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200" aria-label={t('chat.mentionSuggestions')}>
-      {all && <li><button type="button" className="min-h-10 w-full px-2 text-left text-sm hover:bg-slate-100" onClick={() => insertMention('@all')}>@all</button></li>}
-      {matchingMembers.map(person => <li key={person.id}><button type="button" className="min-h-10 w-full px-2 text-left text-sm hover:bg-slate-100 [overflow-wrap:anywhere]"
-        onClick={() => insertMention('@' + person.name, person.id)}>{person.name}</button></li>)}
-    </ul>}
-    {!!suggestions.length && <ul aria-label={t('chat.botCommands')} className="mb-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200">
-      {suggestions.map(item => <li key={item.label}>
-        <button type="button" className="min-h-10 w-full px-2 py-1 text-left text-sm hover:bg-slate-100 [overflow-wrap:anywhere]"
-          onClick={() => { update(item.label + ' '); input.current?.focus(); }}>
-          <span className="font-semibold">{item.label}</span> <span className="text-xs text-slate-600">{item.description}</span>
-        </button>
-      </li>)}
-    </ul>}
-    {reply && <div className="mb-1 flex items-center gap-2 rounded-lg bg-slate-100 pl-2 text-xs">
-      <span className="min-w-0 flex-1 truncate">{t('chat.replyTo', { name: reply.sender_name ?? '' })} · {messageText(t, reply) || t('chat.attachment')}</span>
-      <button type="button" className={iconButton} aria-label={t('common.cancel')} onClick={cancelReply}><X size={16} /></button>
-    </div>}
-    {!!files.length && <ul className="mb-2 max-h-24 overflow-y-auto text-xs">{files.map((file, index) =>
-      <li key={index} className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate">{file.name}</span>
-        <button type="button" className={iconButton} aria-label={t('chat.removeFile', { name: file.name })} onClick={() => setFiles(files.filter((_, i) => i !== index))}><X size={16} /></button>
-      </li>)}</ul>}
-    {record && <div className="mb-1 truncate rounded-lg bg-slate-100 px-2 py-1 text-xs">
-      {t(`chat.${record.type}`)} · {record.code || record.id}
-    </div>}
-    <div className="flex min-w-0 items-end gap-1">
-      <button type="button" className={iconButton} aria-label={t('chat.attachment')} onClick={() => setAttachmentMenu(true)}><Paperclip size={18} /></button>
-      <input ref={fileInput} className="hidden" type="file" multiple onChange={event => {
-        const selected = [...(event.target.files || [])];
-        event.target.value = '';
-        addFiles(selected);
-      }} />
-      <div ref={expressionAnchor} className="relative shrink-0">
-        <button type="button" className={iconButton} aria-label={t('chat.expressionPicker')} aria-expanded={pickerOpen}
-          onPointerDown={event => { if (event.pointerType === 'mouse') event.preventDefault(); }}
-          onClick={() => {
-            if (!pickerOpen && input.current) {
-              selection.current = { start: input.current.selectionStart, end: input.current.selectionEnd };
-              if (!matchMedia('(min-width: 768px)').matches) input.current.blur();
-            }
-            setPickerOpen(value => !value);
-          }}><Smile size={18} /></button>
-        {pickerOpen && <ExpressionPicker anchor={expressionAnchor} close={() => setPickerOpen(false)} emoji={insertEmoji}
-          sticker={stickerId => { send('', [], { stickerId }); setPickerOpen(false); }}
-          gif={gifToken => { send('', [], { gifToken }); setPickerOpen(false); }}
-          uploadGif={file => { addFiles([file]); setPickerOpen(false); }} />}
-      </div>
-      <textarea ref={input} rows={1} maxLength={4096} value={body} onChange={event => { setCursor(event.target.selectionStart); update(event.target.value); }}
-        onSelect={event => { setCursor(event.currentTarget.selectionStart); selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }}
-        placeholder={t('chat.compose')} aria-label={t('chat.compose')} className={field + ' max-h-32 resize-none [field-sizing:content]'}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-            event.preventDefault();
-            submit();
-          }
+  return <><form onSubmit={submit} onPaste={event => {
+    if (!event.clipboardData.files.length) return;
+    event.preventDefault();
+    addFiles(Array.from(event.clipboardData.files));
+  }} className="shrink-0 bg-slate-50 px-2 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4">
+    <div ref={composer} data-chat-composer className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm sm:p-2">
+      {(all || !!matchingMembers.length) && <ul className="mb-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200" aria-label={t('chat.mentionSuggestions')}>
+        {all && <li><button type="button" className="min-h-10 w-full px-2 text-left text-sm hover:bg-slate-100" onClick={() => insertMention('@all')}>@all</button></li>}
+        {matchingMembers.map(person => <li key={person.id}><button type="button" className="min-h-10 w-full px-2 text-left text-sm hover:bg-slate-100 [overflow-wrap:anywhere]"
+          onClick={() => insertMention('@' + person.name, person.id)}>{person.name}</button></li>)}
+      </ul>}
+      {!!suggestions.length && <ul aria-label={t('chat.botCommands')} className="mb-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200">
+        {suggestions.map(item => <li key={item.label}>
+          <button type="button" className="min-h-10 w-full px-2 py-1 text-left text-sm hover:bg-slate-100 [overflow-wrap:anywhere]"
+            onClick={() => { update(item.label + ' '); input.current?.focus(); }}>
+            <span className="font-semibold">{item.label}</span> <span className="text-xs text-slate-600">{item.description}</span>
+          </button>
+        </li>)}
+      </ul>}
+      {reply && <div className="mb-1 flex items-center gap-2 rounded-lg border-l-2 border-[var(--app-chrome)] bg-slate-100 pl-2 text-xs">
+        <span className="min-w-0 flex-1 truncate">{t('chat.replyTo', { name: reply.sender_name ?? '' })} · {messageText(t, reply) || t('chat.attachment')}</span>
+        <button type="button" className={iconButton} aria-label={t('common.cancel')} onClick={cancelReply}><X size={16} /></button>
+      </div>}
+      {!!files.length && <ul className="mb-2 max-h-24 overflow-y-auto text-xs">{files.map((file, index) =>
+        <li key={index} className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate">{file.name}</span>
+          <button type="button" className={iconButton} aria-label={t('chat.removeFile', { name: file.name })} onClick={() => setFiles(files.filter((_, i) => i !== index))}><X size={16} /></button>
+        </li>)}</ul>}
+      {record && <div className="mb-1 truncate rounded-lg bg-slate-100 px-2 py-1 text-xs">
+        {t(`chat.${record.type}`)} · {record.code || record.id}
+      </div>}
+      <div className="flex min-w-0 items-end gap-1">
+        <button ref={attachmentAnchor} type="button" className={iconButton} aria-label={t('chat.attachment')} aria-expanded={attachmentMenu} onClick={() => { setPickerOpen(false); setAttachmentMenu(value => !value); }}><Paperclip size={18} /></button>
+        <input ref={fileInput} className="hidden" type="file" multiple onChange={event => {
+          const selected = [...(event.target.files || [])];
+          event.target.value = '';
+          addFiles(selected);
         }} />
-      <VoiceRecorder send={(file, waveform) => send('', [file], { waveform })} />
-      <button type="submit" className={iconButton + ' chat-chrome-fill text-white disabled:opacity-50'}
-        aria-label={t('chat.send')} disabled={!body.trim() && !files.length}><Send size={18} /></button>
+        <textarea ref={input} rows={1} maxLength={4096} value={body} onChange={event => { setCursor(event.target.selectionStart); update(event.target.value); }}
+          onSelect={event => { setCursor(event.currentTarget.selectionStart); selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }}
+          placeholder={t('chat.compose')} aria-label={t('chat.compose')} className="min-h-10 w-full min-w-0 max-h-32 resize-none rounded-lg bg-transparent px-2 py-2.5 text-sm [field-sizing:content]"
+          onKeyDown={event => {
+            if (matchMedia('(min-width: 768px)').matches && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              submit();
+            }
+          }} />
+        <div ref={expressionAnchor} className="relative shrink-0">
+          <button type="button" className={iconButton} aria-label={t('chat.expressionPicker')} aria-expanded={pickerOpen}
+            onPointerDown={event => { if (event.pointerType === 'mouse') event.preventDefault(); }}
+            onClick={() => {
+              if (!pickerOpen && input.current) {
+                selection.current = { start: input.current.selectionStart, end: input.current.selectionEnd };
+                if (!matchMedia('(min-width: 768px)').matches) input.current.blur();
+              }
+              setAttachmentMenu(false);
+              setPickerOpen(value => !value);
+            }}><Smile size={18} /></button>
+          {pickerOpen && <ExpressionPicker bar={composer} anchor={expressionAnchor} close={() => setPickerOpen(false)} emoji={insertEmoji}
+            sticker={stickerId => { send('', [], { stickerId }); setPickerOpen(false); }}
+            gif={gifToken => { send('', [], { gifToken }); setPickerOpen(false); }}
+            uploadGif={file => { addFiles([file]); setPickerOpen(false); }} />}
+        </div>
+        {body.trim() || files.length ? <button type="submit" className={iconButton + ' chat-chrome-fill text-white'}
+          aria-label={t('chat.send')} title={t('chat.send')}><Send size={18} /></button>
+          : <VoiceRecorder send={(file, waveform) => send('', [file], { waveform })} />}
+      </div>
     </div>
   </form>
-    {attachmentMenu && <BottomSheet desktop="center" onClose={() => setAttachmentMenu(false)} panelClass="bg-white p-3">
-      <div className="grid gap-2">
-        <button type="button" className={actionButton} onClick={() => { setAttachmentMenu(false); fileInput.current?.click(); }}>{t('chat.attachment')}</button>
-        {['group', 'department', 'channel'].includes(row.kind) && <button type="button" className={actionButton}
-          onClick={() => { setAttachmentMenu(false); setPoll(true); }}>{t('chat.poll')}</button>}
-        <button type="button" className={actionButton} onClick={() => setAttachmentMenu(false)}>{t('common.close')}</button>
+    {attachmentMenu && <ExpressionPanel title={t('chat.attachment')} anchor={attachmentAnchor} bar={composer}
+      widthRem={20} compact close={() => setAttachmentMenu(false)}>
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" className={attachmentTile} onClick={() => chooseFile('media')}><Image size={20} />{t('chat.contentMedia')}</button>
+        <button type="button" className={attachmentTile} onClick={() => chooseFile('file')}><FileText size={20} />{t('chat.contentFiles')}</button>
+        {['group', 'department', 'channel'].includes(row.kind) && <button type="button" className={attachmentTile}
+          onClick={() => { setAttachmentMenu(false); setPoll(true); }}><BarChart3 size={20} />{t('chat.poll')}</button>}
+        <button type="button" className={attachmentTile + ' md:hidden'} onClick={() => chooseFile('camera')}><Camera size={20} />{t('chat.capturePhoto')}</button>
       </div>
-    </BottomSheet>}
+    </ExpressionPanel>}
     {poll && <CreatePoll close={() => setPoll(false)} send={poll => send('', [], { poll })} />}
   </>;
 }

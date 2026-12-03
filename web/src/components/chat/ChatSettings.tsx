@@ -1,3 +1,5 @@
+import { MotionSettings } from './MotionSettings.tsx';
+import { useTransitionDirection } from '../../utils/chatTransitions.ts';
 import { ChatSecuritySettings } from './ChatSecuritySettings.tsx';
 import { ChatPrivacySettings } from './ChatBasics.tsx';
 import { ChatStickerSettings } from './ChatStickerSettings.tsx';
@@ -22,6 +24,9 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
   const [accounts, setAccounts] = useState<ChatProfile[]>();
   const [actionAccount, setActionAccount] = useState<ChatProfile>();
   const [mode, setMode] = useState<'profile' | 'privacy' | 'accounts' | 'bots' | 'stickers' | 'adminSettings' | 'security' | 'adminSecurity'>('profile');
+  const content = useTransitionDirection(
+    ['profile', 'privacy', 'security', 'adminSecurity', 'accounts', 'bots', 'stickers', 'adminSettings'].indexOf(mode), 12,
+  );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
   const [code, setCode] = useState<string>();
@@ -81,123 +86,126 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
       }}>{t('chat.adminSettings')}</button>
       </>}
     </nav>}
-    {profile && mode === 'security' && <ChatSecuritySettings key="personal" admin={false} profile={profile} standalone={standalone} />}
-    {profile?.role === 'admin' && mode === 'adminSecurity' && <ChatSecuritySettings key="system" admin profile={profile} />}
-    {mode === 'privacy' && <ChatPrivacySettings />}
-    {failure != null && <p role="alert" className="mb-3 text-sm text-rose-700">{chatError(t, failure)}</p>}
-    {saved && <p role="status" className="mb-3 text-sm text-emerald-700">{t('chat.settingsSaved')}</p>}
-    {profile?.role === 'admin' && mode === 'bots' && <ChatBotSettings />}
-    {profile?.role === 'admin' && mode === 'stickers' && <ChatStickerSettings />}
-    {profile?.role === 'admin' && mode === 'adminSettings' && <section className="space-y-1">
-      <label className="flex min-h-10 items-center gap-2 text-sm">
-        <input type="checkbox" role="switch" checked={gifEnabled ?? false} disabled={busy || gifEnabled === undefined}
-          aria-describedby="chat-gif-warning" onChange={event => {
-            const enabled = event.currentTarget.checked;
-            void run(async () => { setGifEnabled((await chatExpressionApi.setGif(enabled)).gif_search_enabled); setSaved(true); });
-          }} />{t('chat.gifToggle')}
-      </label>
-      <label className="flex min-h-10 items-center gap-2 text-sm">
-        <input type="checkbox" checked={previewEnabled ?? false} disabled={busy || previewEnabled === undefined}
-          onChange={event => {
-            const enabled = event.target.checked;
-            void run(async () => { await chatBasicsApi.previewSetting(enabled); setPreviewEnabled(enabled); setSaved(true); });
-          }} />{t('chat.linkPreviewSetting')}
-      </label>
-      <p id="chat-gif-warning"  className="text-xs text-slate-600">{t('chat.gifPrivacy')}</p>
-    </section>}
-    {profile && mode === 'profile' && <div className="space-y-4 text-sm">
-      <form key={profile.id} className="grid grid-cols-1 gap-3 sm:grid-cols-2" onSubmit={event => {
-        const values = fields(event);
-        void changeProfile({ display_name: values.display_name, ...(values.phone ? { phone: values.phone } : {}),
-          phone_callable: values.phone_callable === 'on' });
-      }}>
-        <label>{t('chat.displayName')}<input name="display_name" required maxLength={200} defaultValue={profile.display_name} className={chatInput} /></label>
-        <label>{t('chat.phone')}<input name="phone" type="tel" defaultValue={profile.pending_phone || profile.phone || ''} className={chatInput} />
-          {profile.pending_phone && <span className="text-xs text-slate-500">{t('chat.phonePending')}</span>}
+    <div ref={content} className="min-w-0 space-y-3">
+      {mode === 'profile' && <MotionSettings embedded={!standalone} />}
+      {profile && mode === 'security' && <ChatSecuritySettings key="personal" admin={false} profile={profile} standalone={standalone} />}
+      {profile?.role === 'admin' && mode === 'adminSecurity' && <ChatSecuritySettings key="system" admin profile={profile} />}
+      {mode === 'privacy' && <ChatPrivacySettings />}
+      {failure != null && <p role="alert" className="mb-3 text-sm text-rose-700">{chatError(t, failure)}</p>}
+      {saved && <p role="status" className="mb-3 text-sm text-emerald-700">{t('chat.settingsSaved')}</p>}
+      {profile?.role === 'admin' && mode === 'bots' && <ChatBotSettings />}
+      {profile?.role === 'admin' && mode === 'stickers' && <ChatStickerSettings />}
+      {profile?.role === 'admin' && mode === 'adminSettings' && <section className="space-y-1">
+        <label className="flex min-h-10 items-center gap-2 text-sm">
+          <input type="checkbox" role="switch" checked={gifEnabled ?? false} disabled={busy || gifEnabled === undefined}
+            aria-describedby="chat-gif-warning" onChange={event => {
+              const enabled = event.currentTarget.checked;
+              void run(async () => { setGifEnabled((await chatExpressionApi.setGif(enabled)).gif_search_enabled); setSaved(true); });
+            }} />{t('chat.gifToggle')}
         </label>
-        <label className="flex min-h-10 items-center gap-2">
-          <input name="phone_callable" type="checkbox" defaultChecked={profile.phone_callable} />{t('chat.phoneCallable')}
+        <label className="flex min-h-10 items-center gap-2 text-sm">
+          <input type="checkbox" checked={previewEnabled ?? false} disabled={busy || previewEnabled === undefined}
+            onChange={event => {
+              const enabled = event.target.checked;
+              void run(async () => { await chatBasicsApi.previewSetting(enabled); setPreviewEnabled(enabled); setSaved(true); });
+            }} />{t('chat.linkPreviewSetting')}
         </label>
-        <button className={chatPrimary} disabled={busy}>{t('common.save')}</button>
-      </form>
-      <section className="space-y-2 border-t border-slate-200 pt-3">
-        <h3 className="text-sm font-bold sm:text-base">{t('chat.avatar')}</h3>
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          {profile.avatar_url && <img src={profile.avatar_url} alt="" className="size-10 rounded-full object-cover" />}
-          <label className={chatButton + ' inline-flex cursor-pointer items-center'}>
-            {t('chat.changeAvatar')}
-            <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" disabled={busy}
-              onChange={event => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = '';
-                if (file) void run(async () => { setProfile(await chatAuthApi.avatar(file)); setSaved(true); });
-              }} />
+        <p id="chat-gif-warning"  className="text-xs text-slate-600">{t('chat.gifPrivacy')}</p>
+      </section>}
+      {profile && mode === 'profile' && <div className="space-y-4 text-sm">
+        <form key={profile.id} className="grid grid-cols-1 gap-3 sm:grid-cols-2" onSubmit={event => {
+          const values = fields(event);
+          void changeProfile({ display_name: values.display_name, ...(values.phone ? { phone: values.phone } : {}),
+            phone_callable: values.phone_callable === 'on' });
+        }}>
+          <label>{t('chat.displayName')}<input name="display_name" required maxLength={200} defaultValue={profile.display_name} className={chatInput} /></label>
+          <label>{t('chat.phone')}<input name="phone" type="tel" defaultValue={profile.pending_phone || profile.phone || ''} className={chatInput} />
+            {profile.pending_phone && <span className="text-xs text-slate-500">{t('chat.phonePending')}</span>}
           </label>
-        </div>
-      </section>
-      {profile.has_password && <form className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2"
-        onSubmit={event => {
+          <label className="flex min-h-10 items-center gap-2">
+            <input name="phone_callable" type="checkbox" defaultChecked={profile.phone_callable} />{t('chat.phoneCallable')}
+          </label>
+          <button className={chatPrimary} disabled={busy}>{t('common.save')}</button>
+        </form>
+        <section className="space-y-2 border-t border-slate-200 pt-3">
+          <h3 className="text-sm font-bold sm:text-base">{t('chat.avatar')}</h3>
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            {profile.avatar_url && <img src={profile.avatar_url} alt="" className="size-10 rounded-full object-cover" />}
+            <label className={chatButton + ' inline-flex cursor-pointer items-center'}>
+              {t('chat.changeAvatar')}
+              <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" disabled={busy}
+                onChange={event => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) void run(async () => { setProfile(await chatAuthApi.avatar(file)); setSaved(true); });
+                }} />
+            </label>
+          </div>
+        </section>
+        {profile.has_password && <form className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-2"
+          onSubmit={event => {
+            const form = event.currentTarget;
+            const input = fields(event);
+            void run(async () => { setProfile(await chatAuthApi.patch(input)); form.reset(); setSaved(true); });
+          }}>
+          <h3 className="text-sm font-bold sm:col-span-2 sm:text-base">{t('chat.changePassword')}</h3>
+          <label>{t('chat.password')}<input name="currentPassword" required type="password" autoComplete="current-password" className={chatInput} /></label>
+          <label>{t('chat.newPassword')}<input name="newPassword" required minLength={8} type="password" autoComplete="new-password" className={chatInput} /></label>
+          <button className={chatButton} disabled={busy}>{t('chat.changePassword')}</button>
+        </form>}
+        {standalone && <button className={chatButton} disabled={busy} onClick={async () => {
+          if (await showConfirm(t('chat.confirmRevoke'))) void run(chatAuthApi.logout);
+        }}>{t('chat.signOut')}</button>}
+      </div>}
+      {profile?.role === 'admin' && mode === 'accounts' && <div className="space-y-4 text-sm">
+        <form className="grid grid-cols-1 gap-3 sm:grid-cols-2" onSubmit={event => {
           const form = event.currentTarget;
           const input = fields(event);
-          void run(async () => { setProfile(await chatAuthApi.patch(input)); form.reset(); setSaved(true); });
+          void accountAction(async () => {
+            const result = await chatAuthApi.create(input);
+            form.reset();
+            return result;
+          });
         }}>
-        <h3 className="text-sm font-bold sm:col-span-2 sm:text-base">{t('chat.changePassword')}</h3>
-        <label>{t('chat.password')}<input name="currentPassword" required type="password" autoComplete="current-password" className={chatInput} /></label>
-        <label>{t('chat.newPassword')}<input name="newPassword" required minLength={8} type="password" autoComplete="new-password" className={chatInput} /></label>
-        <button className={chatButton} disabled={busy}>{t('chat.changePassword')}</button>
-      </form>}
-      {standalone && <button className={chatButton} disabled={busy} onClick={async () => {
-        if (await showConfirm(t('chat.confirmRevoke'))) void run(chatAuthApi.logout);
-      }}>{t('chat.signOut')}</button>}
-    </div>}
-    {profile?.role === 'admin' && mode === 'accounts' && <div className="space-y-4 text-sm">
-      <form className="grid grid-cols-1 gap-3 sm:grid-cols-2" onSubmit={event => {
-        const form = event.currentTarget;
-        const input = fields(event);
-        void accountAction(async () => {
-          const result = await chatAuthApi.create(input);
-          form.reset();
-          return result;
-        });
-      }}>
-        <label>{t('chat.displayName')}<input name="display_name" required maxLength={200} className={chatInput} /></label>
-        <label>{t('chat.phone')}<input name="phone" type="tel" required className={chatInput} /></label>
-        <button className={chatPrimary} disabled={busy}>{t('chat.addAccount')}</button>
-      </form>
-      {code && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3">
-        <span className="w-full">{t('chat.codeOnce')}</span><code className="select-all font-mono font-bold">{code}</code>
-        <button className={chatButton} onClick={() => void run(async () => { await navigator.clipboard.writeText(code); setCopied(true); })}>
-          {t(copied ? 'chat.codeCopied' : 'chat.copyCode')}
-        </button>
+          <label>{t('chat.displayName')}<input name="display_name" required maxLength={200} className={chatInput} /></label>
+          <label>{t('chat.phone')}<input name="phone" type="tel" required className={chatInput} /></label>
+          <button className={chatPrimary} disabled={busy}>{t('chat.addAccount')}</button>
+        </form>
+        {code && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3">
+          <span className="w-full">{t('chat.codeOnce')}</span><code className="select-all font-mono font-bold">{code}</code>
+          <button className={chatButton} onClick={() => void run(async () => { await navigator.clipboard.writeText(code); setCopied(true); })}>
+            {t(copied ? 'chat.codeCopied' : 'chat.copyCode')}
+          </button>
+        </div>}
+        <div className="grid gap-2">
+          {accounts?.map(account => <article key={account.id} className="min-w-0 space-y-2 rounded-lg border border-slate-200 p-3">
+            <div className="flex flex-wrap items-center gap-x-2 break-all">
+              <h3 className="text-sm font-semibold">{account.display_name}</h3>
+              {account.phone && <span className="text-xs text-slate-600">{account.phone}</span>}
+              <span className="text-xs text-slate-600">{t(account.status === 'locked' ? 'chat.locked' : 'chat.active')}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {account.id !== profile.id && <button className={chatButton} disabled={busy} onClick={async () => {
+                if (account.status === 'active' && !await showConfirm(t('chat.confirmLock'))) return;
+                void accountAction(() => chatAuthApi.admin({ id: account.id, status: account.status === 'locked' ? 'active' : 'locked' }));
+              }}>{t(account.status === 'locked' ? 'chat.unlockAccount' : 'chat.lockAccount')}</button>}
+              {account.phone && account.status === 'active' && <button className={chatButton} disabled={busy}
+                onClick={() => void accountAction(() => chatAuthApi.admin({ id: account.id, purpose: account.has_password ? 'reset' : 'activate' }))}>
+                {t(account.has_password ? 'chat.issueReset' : 'chat.issueActivation')}
+              </button>}
+              {account.pending_phone && <>
+                <button className={chatButton + ' hidden max-w-full break-words sm:inline-flex sm:items-center'} disabled={busy}
+                  onClick={() => void verifyPhone(account)}>{t('chat.verifyPhone', { phone: account.pending_phone })}</button>
+                <button className={chatButton + ' inline-flex min-w-10 items-center justify-center sm:hidden'}
+                  aria-label={t('common.moreActions')} disabled={busy} onClick={() => setActionAccount(account)}>
+                  <MoreHorizontal size={18} aria-hidden="true" />
+                </button>
+              </>}
+            </div>
+          </article>)}
+        </div>
       </div>}
-      <div className="grid gap-2">
-        {accounts?.map(account => <article key={account.id} className="min-w-0 space-y-2 rounded-lg border border-slate-200 p-3">
-          <div className="flex flex-wrap items-center gap-x-2 break-all">
-            <h3 className="text-sm font-semibold">{account.display_name}</h3>
-            {account.phone && <span className="text-xs text-slate-600">{account.phone}</span>}
-            <span className="text-xs text-slate-600">{t(account.status === 'locked' ? 'chat.locked' : 'chat.active')}</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {account.id !== profile.id && <button className={chatButton} disabled={busy} onClick={async () => {
-              if (account.status === 'active' && !await showConfirm(t('chat.confirmLock'))) return;
-              void accountAction(() => chatAuthApi.admin({ id: account.id, status: account.status === 'locked' ? 'active' : 'locked' }));
-            }}>{t(account.status === 'locked' ? 'chat.unlockAccount' : 'chat.lockAccount')}</button>}
-            {account.phone && account.status === 'active' && <button className={chatButton} disabled={busy}
-              onClick={() => void accountAction(() => chatAuthApi.admin({ id: account.id, purpose: account.has_password ? 'reset' : 'activate' }))}>
-              {t(account.has_password ? 'chat.issueReset' : 'chat.issueActivation')}
-            </button>}
-            {account.pending_phone && <>
-              <button className={chatButton + ' hidden max-w-full break-words sm:inline-flex sm:items-center'} disabled={busy}
-                onClick={() => void verifyPhone(account)}>{t('chat.verifyPhone', { phone: account.pending_phone })}</button>
-              <button className={chatButton + ' inline-flex min-w-10 items-center justify-center sm:hidden'}
-                aria-label={t('common.moreActions')} disabled={busy} onClick={() => setActionAccount(account)}>
-                <MoreHorizontal size={18} aria-hidden="true" />
-              </button>
-            </>}
-          </div>
-        </article>)}
-      </div>
-    </div>}
+    </div>
     {actionAccount && <BottomSheet onClose={() => setActionAccount(undefined)} zClass="z-[120]">
       {closeSheet => <div className="grid gap-2 p-3">
         <button className={chatButton + ' break-words'} onClick={() => { closeSheet(); void verifyPhone(actionAccount); }}>

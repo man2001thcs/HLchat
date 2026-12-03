@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useVisualHeight } from '../../chat/useVisualHeight.ts';
 import { useT } from '../../i18n/index.ts';
 
 export function Modal({
@@ -17,6 +18,7 @@ export function Modal({
   fullScreen?: boolean;
 }) {
   const t = useT();
+  const height = useVisualHeight();
   const container = React.useRef<HTMLDivElement>(null);
   const closeRef = React.useRef(onClose);
   closeRef.current = onClose;
@@ -57,21 +59,23 @@ export function Modal({
   return createPortal(
     <div
       className={"fixed inset-0 z-[110] bg-slate-950/70 flex items-stretch justify-center " + (fullScreen ? "" : "sm:items-center sm:p-4")}
+      data-chat-modal
+      style={height ? { '--chat-modal-height': height + 'px' } as React.CSSProperties : undefined}
       ref={container}
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
-      <div className={"relative bg-white w-full h-[100dvh] shadow-2xl flex flex-col overflow-hidden " + (fullScreen ? "" : "max-w-3xl sm:h-auto sm:max-h-[94vh] sm:rounded-2xl")}>
+      <div className={"relative bg-white w-full h-[var(--chat-modal-height,100dvh)] shadow-2xl flex flex-col overflow-hidden " + (fullScreen ? "" : "max-w-3xl sm:h-auto sm:max-h-[94vh] sm:rounded-2xl")}>
         <header className="shrink-0 px-3 sm:px-5 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] flex items-center gap-2 border-b border-slate-200 bg-slate-50">
           <h3 className="flex-1 min-w-0 line-clamp-2 text-sm sm:text-base font-bold text-slate-900">
             {title}
           </h3>
-          <button type="button" className="min-h-10 min-w-10 shrink-0 inline-flex items-center justify-center gap-2 rounded-lg px-2 text-slate-600 hover:bg-slate-100" aria-label={t("common.close")} onClick={onClose}>
+          <button type="button" className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center gap-2 rounded-lg px-2 text-slate-600 hover:bg-slate-100" aria-label={t("common.close")} onClick={onClose}>
             <X className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">{t("common.close")}</span>
           </button>
         </header>
-        <div className={"flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain p-3 sm:p-5 " + (fullScreen ? "flex flex-col" : "space-y-3")}>
+        <div className={"flex-1 min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain p-3 sm:p-5 " + (fullScreen ? "flex flex-col" : "space-y-3") + (footer ? "" : " max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>
           {children}
         </div>
         {footer && (

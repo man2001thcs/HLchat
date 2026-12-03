@@ -1,6 +1,7 @@
 module.exports = {
   vi: {
     incomingCall: 'Cuộc gọi đến',
+    transitionEffects: 'Hiệu ứng chuyển cảnh',
     open: 'Mở', mute: 'Tắt thông báo 1 giờ', startup: 'Chạy khi khởi động',
     server: 'Đổi máy chủ', quit: 'Thoát', unread: 'chưa đọc',
     setup: 'Cấu hình máy chủ ERP', url: 'URL máy chủ', save: 'Kết nối', cancel: 'Hủy',
@@ -11,6 +12,7 @@ module.exports = {
   },
   en: {
     incomingCall: 'Incoming call',
+    transitionEffects: 'Transition effects',
     open: 'Open', mute: 'Mute notifications for 1 hour', startup: 'Run at startup',
     server: 'Change server', quit: 'Quit', unread: 'unread',
     setup: 'Configure ERP server', url: 'Server URL', save: 'Connect', cancel: 'Cancel',
@@ -21,6 +23,7 @@ module.exports = {
   },
   zh: {
     incomingCall: '来电',
+    transitionEffects: '切换动效',
     open: '打开', mute: '静音通知 1 小时', startup: '开机时启动',
     server: '更改服务器', quit: '退出', unread: '条未读',
     setup: '配置 ERP 服务器', url: '服务器地址', save: '连接', cancel: '取消',

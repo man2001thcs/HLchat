@@ -747,6 +747,9 @@ async fn dispatch(
         ("GET", "/settings") => service::settings(app).await?,
         ("PUT", "/settings") => service::update_settings(app, &input).await?,
         ("GET", "/attachments/{id}") => files::link(app, &id, user).await?,
+        ("GET", "/conversations/{id}/attachments") => {
+            service::list_attachments(app, user, &id, &query).await?
+        }
         ("POST", "/conversations/{id}/attachments") => {
             let form =
                 Multipart::from_request(Request::from_parts(parts, upload.ok_or(INVALID)?), app)
@@ -812,6 +815,7 @@ const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/conversations/saved"),
     ("PATCH", "/conversations/{id}"),
     ("GET", "/conversations/{id}/archive"),
+    ("GET", "/conversations/{id}/attachments"),
     ("POST", "/conversations/{id}/attachments"),
     ("PATCH", "/conversations/{id}/me"),
     ("DELETE", "/conversations/{id}/members"),

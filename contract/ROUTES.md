@@ -1,10 +1,23 @@
-# Danh mục route Node và ca hợp đồng
+# Danh mục route HLchat và ca hợp đồng
 
-Có **149 cặp method/path tường minh**, gồm **106 HTTP ngoài Bot API**, **1 WebSocket upgrade** và **42 cặp cho 21 lệnh Bot API**. Đường dẫn dùng tiền tố `/chat-api`, trừ `/healthz` và `/readyz`.
+Có **150 cặp method/path tường minh**, gồm **107 HTTP ngoài Bot API**, **1 WebSocket upgrade** và **42 cặp cho 21 lệnh Bot API**. Đường dẫn dùng tiền tố `/chat-api`, trừ `/healthz` và `/readyz`.
 
 Express cũng đáp ứng HEAD kế thừa từ GET, OPTIONS tự sinh và dấu gạch chéo cuối ở router HTTP. Các biến thể tự động này dùng chung đăng ký và nằm ngoài số đếm. Hai dạng `bot<token>` và `bot/<token>` dùng chung một biểu thức đăng ký. Ca J kiểm cả hai dạng với `getMe`.
 
-**Quyền R1/R2/R3** chỉ ca có tên `METHOD /path rejects …`. Route yêu cầu đăng nhập kiểm 401 và `CHAT_AUTH_INVALID`. Route quản trị kiểm 403 và `CHAT_NOT_MEMBER` với phiên thành viên. Các mục A–V dẫn đến kịch bản chức năng trong bảng cuối.
+**Quyền R1/R2/R3** chỉ ca có tên `METHOD /path rejects …`. Route yêu cầu đăng nhập kiểm 401 và `CHAT_AUTH_INVALID`. Route quản trị kiểm 403 và `CHAT_NOT_MEMBER` với phiên thành viên. Các mục A–X dẫn đến kịch bản chức năng trong bảng cuối.
+
+## Duyệt nội dung hội thoại
+
+`GET /conversations/:id/attachments?kind=media|file|link|note|all&q=&before=&limit=` trả `{ items, next_before }`.
+Mặc định `kind=all` và `limit=50` (tối đa 100). Gửi lại `next_before` nguyên dạng để lấy
+trang tiếp theo cùng bộ lọc. Giá trị `null` báo hết trang. Kết quả mới nhất đứng đầu,
+dùng ID làm khóa phụ khi trùng thời gian. `q` tìm chuỗi con không phân biệt hoa thường.
+
+Mỗi mục có `id`, `name`, `size`, `mime`, `created_at`, `message_id`, `kind` và `url`.
+`media` gồm ảnh và video, `file` gồm các tệp còn lại. Thời gian của tệp là thời gian tải lên.
+`link` gồm các URL HTTP(S) trích từ nội dung tin. `note` gồm tin chữ không có tệp hoặc liên kết.
+Các mục link và note có `size` và `mime` bằng `null`. Chỉ mục link có `url`.
+Tệp tải xuống qua `GET /attachments/:id`.
 
 ## HTTP và upgrade
 
@@ -26,6 +39,7 @@ Express cũng đáp ứng HEAD kế thừa từ GET, OPTIONS tự sinh và dấu
 | `POST /conversations` | R1 · D + quyền R1 |  |
 | `PATCH /conversations/:id` | R1 · D + quyền R1 |  |
 | `GET /conversations/:id/archive` | R1 · E + quyền R1 |  |
+| `GET /conversations/:id/attachments` | R1 · X + quyền R1 | 403 nếu không phải thành viên, kể cả Cloud của tài khoản khác |
 | `POST /conversations/:id/attachments` | R1 · G + quyền R1 |  |
 | `PATCH /conversations/:id/me` | R1 · H + quyền R1 |  |
 | `DELETE /conversations/:id/members` | R1 · D + quyền R1 |  |
@@ -219,3 +233,4 @@ Node dùng lại `chat` làm tín hiệu tải lại cho nhiều thay đổi. G�
 | U | [r2-integrations](tests/r2-integrations.test.mjs) | ERP-prefixed methods require trusted_erp and bot send flood returns 429 |
 | V | [r2-integrations](tests/r2-integrations.test.mjs) | GET and POST Bot API sendSticker deliver an active sticker to a group |
 | W | [r2-integrations](tests/r2-integrations.test.mjs) | ERP provisioning, tìm kiếm danh bạ và OAuth dùng cùng tài khoản khi đăng nhập sau hoặc đồng thời |
+| X | [r1-core](tests/r1-core.test.mjs) | Conversation content membership, private Cloud, filtering and time pagination |

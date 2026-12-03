@@ -150,7 +150,7 @@ function DialogView({ req }: { req: Req }) {
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-950/70"
+      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-950/70"
       onMouseDown={(e) => e.target === e.currentTarget && req.kind !== 'alert' && close('cancel')}
       role="dialog"
       aria-modal="true"

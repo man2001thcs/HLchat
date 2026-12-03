@@ -42,14 +42,14 @@ export function IncomingCall({ controller, name, avatar }: { controller: CallCon
       void context.close().catch(() => undefined);
     };
   }, []);
-  return createPortal(<div className={callOverlay} role="dialog" aria-modal="true" aria-label={title}>
+  return createPortal(<div className={callOverlay} data-chat-call={controller.call?.callId} role="dialog" aria-modal="true" aria-label={title}>
     <div className={callFrame + ' max-w-md'}>
       <div className={callHeader}>
         <h2 className="flex-1 min-w-0 truncate text-sm font-bold sm:text-base">{title}</h2>
         <button type="button" className={callIcon} onClick={controller.decline} aria-label={t('common.close')}><X size={18} /></button>
       </div>
       <div className={callBody + ' flex flex-col items-center justify-center gap-3'}>
-        <ChatAvatar name={name} source={avatar} />
+        <ChatAvatar id={controller.call?.startedBy} name={name} source={avatar} />
         <p className="max-w-full break-words text-center text-sm font-semibold sm:text-base">{name}</p>
       </div>
       <div className={callFooter + ' justify-center'}>

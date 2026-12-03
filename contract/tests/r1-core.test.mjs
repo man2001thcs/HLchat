@@ -140,6 +140,47 @@ test('WS first-frame authentication and membership fanout for chat, read and typ
   assert.ok(sender.events.every(entry => entry.type !== 'chat-typing'));
 });
 
+test('conversation content is private, filtered and paginated across tied timestamps', async () => {
+  const { id: conv } = await group(alice, owner);
+  const path = '/conversations/' + conv + '/attachments';
+  const list = (query, token = alice) => request('GET', path + '?' + new URLSearchParams(query), { token });
+  const file = await request('POST', path, { token: owner, body: upload(Buffer.from('content'), 'Quarterly report.txt', 'text/plain') });
+  const media = await request('POST', path, { token: owner, body: upload(png, 'chart.png', 'image/png') });
+  const withFiles = await sendMessage(owner, conv, { attachments: [file, media] });
+  const note = await sendMessage(owner, conv, { body: 'Private note' });
+  const links = await sendMessage(owner, conv, { body: 'See (https://example.org/one), https://example.org/two.' });
+  await request('GET', path + '?kind=invalid', { token: outsider, status: 403, code: 'CHAT_NOT_MEMBER' });
+  const saved = await request('GET', '/conversations/saved', { token: owner });
+  await request('POST', '/conversations/' + conv + '/forward', {
+    token: owner, body: { targetId: saved.id, messageIds: [withFiles.id] },
+  });
+  const savedPath = '/conversations/' + saved.id + '/attachments';
+  assert.equal((await request('GET', savedPath, { token: owner })).items.length, 2);
+  await request('GET', savedPath, { token: alice, status: 403, code: 'CHAT_NOT_MEMBER' });
+  const files = await list({ kind: 'file', q: 'REPORT' });
+  assert.deepEqual(files.items.map(item => [item.name, item.kind, item.message_id, item.size, item.mime]),
+    [['Quarterly report.txt', 'file', withFiles.id, 7, 'text/plain']]);
+  assert.deepEqual((await list({ kind: 'file', q: '%' })).items, []);
+  assert.deepEqual((await list({ kind: 'media' })).items.map(item => item.name), ['chart.png']);
+  assert.deepEqual((await list({ kind: 'note' })).items.map(item => item.message_id), [note.id]);
+  const first = await list({ kind: 'link', limit: '1' });
+  assert.ok(first.next_before);
+  const second = await list({ kind: 'link', limit: '1', before: first.next_before });
+  assert.equal(second.next_before, null);
+  assert.equal(first.items[0].created_at, second.items[0].created_at);
+  assert.deepEqual([first.items[0].url, second.items[0].url].sort(), ['https://example.org/one', 'https://example.org/two']);
+  assert.equal(second.items[0].message_id, links.id);
+  const combined = await list({ limit: '3' });
+  const remaining = await list({ before: combined.next_before });
+  const all = [...combined.items, ...remaining.items];
+  assert.equal(new Set(all.map(item => item.id)).size, 5);
+  assert.deepEqual(all.map(item => item.created_at), all.map(item => item.created_at).sort().reverse());
+  await request('GET', path + '?before=bad', { token: alice, status: 400, code: 'CHAT_INVALID' });
+  await request('POST', '/conversations/' + conv + '/hide', { token: alice, body: { messageIds: [links.id] } });
+  assert.deepEqual((await list({ kind: 'link' })).items, []);
+  assert.equal((await list({ kind: 'link' }, owner)).items.length, 2);
+});
+
 test('multipart attachments, signed download, expiry, membership and avatar', async () => {
   const { id: conv } = await group(owner, alice);
   const data = Buffer.from('contract attachment');
@@ -188,6 +229,8 @@ test('archived message gzip pagination and search, and 15-minute message edit de
   assert.equal(page.messages.length, 1);
   assert.equal(page.messages[0].id, message);
   assert.equal(page.messages[0].archived, true);
+  const notes = await request('GET', '/conversations/' + conv + '/attachments?kind=note&q=needle', { token });
+  assert.deepEqual(notes.items.map(item => item.message_id), [message]);
   assert.equal(page.next_before, page.messages[0].seq);
   await request('GET', path + '?before=' + page.next_before, { token, expect: { messages: [], next_before: null } });
   await request('GET', path, { token: outsider, status: 403, code: 'CHAT_NOT_MEMBER' });
@@ -252,6 +295,7 @@ const accessRoutes = [
   ['POST', '/admin/accounts', true],
   ['POST', '/admin/channels', true],
   ['POST', '/conversations', false],
+  ['GET', '/conversations/:id/attachments', false],
   ['POST', '/conversations/:id/attachments', false],
   ['POST', '/conversations/:id/members', false],
   ['POST', '/conversations/:id/messages', false],

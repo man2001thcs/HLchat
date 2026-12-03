@@ -65,11 +65,12 @@ html[data-font='lg'] {
 html.reduce-motion *,
 html.reduce-motion *::before,
 html.reduce-motion *::after {
-  animation-duration: 0.001ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.001ms !important;
+  animation: none !important;
+  transition: none !important;
   scroll-behavior: auto !important;
 }
+
+html.reduce-motion [data-modal-ghost] { display: none !important; }
 
 /* Modal dùng chung (mọi lớp phủ .fixed.inset-0, không phải sửa từng modal) - mượt như Bộ đàm (BottomSheet):
    - KHÔNG làm mờ nền (backdrop-filter): nền nhòe dưới khung modal phải tính lại mỗi khung hình khi cuộn / hiệu ứng -> giật.
@@ -111,19 +112,19 @@ html.reduce-motion *::after {
   animation: app-modal-overlay-in 200ms ease-out backwards;
 }
 .fixed.inset-0:not([data-sheet], .no-modal-anim, [data-modal-ghost]) > :last-child {
-  animation: app-modal-panel-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: var(--modal-panel-in, app-modal-panel-in) 200ms ease-out backwards;
 }
 /* Tạm dừng hiệu ứng tới khi lượt dựng xong (modalTransitions.ts bỏ thuộc tính sau 2 khung hình) */
 .fixed.inset-0[data-modal-wait],
 .fixed.inset-0[data-modal-wait] > :last-child {
   animation-play-state: paused !important;
 }
-[data-modal-ghost] {
-  animation: app-modal-overlay-out 200ms ease-in forwards !important;
+[data-modal-ghost][data-modal-ghost] {
+  animation: app-modal-overlay-out 200ms ease-out forwards;
   pointer-events: none !important;
 }
 [data-modal-ghost] > :last-child {
-  animation: app-modal-panel-out 200ms cubic-bezier(0.4, 0, 1, 1) forwards !important;
+  animation: var(--modal-panel-out, app-modal-panel-out) 200ms ease-out forwards;
 }
 
 /* Chế độ tối cho các lớp màu sáng dùng trong chat. */
@@ -360,3 +361,51 @@ html[data-theme='dark'] :is([class^="bg-rose-200/"], [class*=" bg-rose-200/"]) {
 }
 /* Chữ -950 (đậm nhất) trên nền nhạt -> tông -200 / -300 như các tông đậm khác. Bỏ qua phần tử có nền đặc -300..-500
    (nhãn vàng / xanh đặc dùng chữ -950 có chủ ý để tương phản). */
+
+.chat-conversation-selected {
+  border-left-color: var(--app-chrome);
+  background-color: color-mix(in srgb, var(--app-chrome) 10%, var(--color-slate-50));
+}
+
+html[data-theme='dark'] .chat-conversation-selected {
+  border-left-color: color-mix(in srgb, var(--app-chrome) 45%, var(--color-blue-400));
+  background-color: color-mix(in srgb, var(--app-chrome) 35%, var(--color-slate-800));
+}
+
+.hl-chip-indicator {
+  width: var(--chip-width, 0px);
+  translate: var(--chip-x, 0px) 0;
+  background: color-mix(in srgb, var(--app-chrome) 16%, var(--color-slate-50));
+}
+html[data-theme='dark'] .hl-chip-indicator {
+  background: color-mix(in srgb, var(--app-chrome) 48%, var(--color-slate-600));
+}
+[data-filter-changed] .hl-chip-indicator {
+  transition: translate 180ms ease-out, width 180ms ease-out;
+}
+
+
+/* The call stage keeps video and its letterboxing on the same background. */
+.chat-call-stage { background-color: var(--color-slate-950); }
+
+@keyframes hl-dialog-in {
+  from { opacity: 0; translate: 0.75rem 0; }
+}
+@keyframes hl-dialog-out {
+  to { opacity: 0; translate: -0.75rem 0; }
+}
+[data-chat-modal] {
+  --modal-panel-in: hl-dialog-in;
+  --modal-panel-out: hl-dialog-out;
+}
+
+@keyframes hl-anchored-enter {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .hl-anchored-popover {
+    animation: hl-anchored-enter 180ms ease-out;
+  }
+}

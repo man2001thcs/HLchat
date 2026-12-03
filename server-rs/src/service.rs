@@ -469,6 +469,160 @@ async fn read_status(tx: &mut PgConnection, conv: &str, rows: &mut [Value]) -> R
     }
     Ok(())
 }
+fn content_key(item: &Value) -> Result<(chrono::DateTime<chrono::FixedOffset>, String)> {
+    let time = chrono::DateTime::parse_from_rfc3339(str_field(item, "created_at")?)
+        .map_err(|_| INTERNAL)?;
+    Ok((time, str_field(item, "id")?.to_owned()))
+}
+
+fn content_urls() -> &'static regex::Regex {
+    static URLS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)https?://[^\s<>"']+"#).expect("valid HTTP URL pattern")
+    });
+    &URLS
+}
+
+pub async fn list_attachments(app: &State, user: &str, conv: &str, query: &Value) -> Result {
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    db::member(&mut tx, conv, user, false).await?;
+    let kind = maybe_text(query.get("kind"), 10, false)?.unwrap_or("all");
+    if !matches!(kind, "all" | "media" | "file" | "link" | "note") {
+        return Err(INVALID);
+    }
+    let search = maybe_text(query.get("q"), 200, true)?.unwrap_or_default();
+    let before = maybe_text(query.get("before"), 260, true)?.unwrap_or_default();
+    let (time, key) = if before.is_empty() {
+        (None, None)
+    } else {
+        let (time, key) = before.split_once('|').ok_or(INVALID)?;
+        chrono::DateTime::parse_from_rfc3339(time).map_err(|_| INVALID)?;
+        if key.is_empty() {
+            return Err(INVALID);
+        }
+        (Some(time), Some(key))
+    };
+    let limit = limit(query)?;
+    let mut items: Vec<Value> = sqlx::query_scalar(include_str!("../sql/list-attachments.sql"))
+        .bind(conv)
+        .bind(user)
+        .bind(kind)
+        .bind(search)
+        .bind(time)
+        .bind(key)
+        .bind(limit + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+    if matches!(kind, "all" | "link" | "note") {
+        let cursor = time
+            .zip(key)
+            .map(|(time, key)| {
+                chrono::DateTime::parse_from_rfc3339(time)
+                    .map(|time| (time, key.to_owned()))
+                    .map_err(|_| INVALID)
+            })
+            .transpose()?;
+        let mut entries = items
+            .into_iter()
+            .map(|item| Ok((content_key(&item)?, item)))
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let archives: Vec<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(a) - 'client_keys' - 'message_seqs' - 'message_ids'
+             FROM chat_archives a WHERE conversation_id=$1
+             AND ($2::text IS NULL OR month <= to_char(($2::text)::timestamptz AT TIME ZONE 'UTC','YYYY-MM'))
+             ORDER BY month DESC, part DESC",
+        ).bind(conv).bind(time).fetch_all(&mut *tx).await?;
+        let search = search.to_lowercase();
+        for item in archives {
+            let month = str_field(&item, "month")?;
+            if entries.len() > limit as usize
+                && entries.first_key_value().is_some_and(|((time, _), _)| {
+                    time.with_timezone(&chrono::Utc)
+                        .format("%Y-%m")
+                        .to_string()
+                        .as_str()
+                        > month
+                })
+            {
+                break;
+            }
+            let metadata: Vec<(String, bool, bool)> = sqlx::query_as(
+                "SELECT messages.id, EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$2 AND h.message_id=messages.id),
+                 EXISTS(SELECT 1 FROM chat_attachments a WHERE a.message_id=messages.id AND a.revoked_at IS NULL)
+                 FROM chat_archives ar CROSS JOIN LATERAL jsonb_array_elements_text(ar.message_ids) AS messages(id)
+                 WHERE ar.id=$1",
+            ).bind(str_field(&item, "id")?).bind(user).fetch_all(&mut *tx).await?;
+            let metadata: std::collections::HashMap<_, _> = metadata
+                .into_iter()
+                .map(|(id, hidden, has_files)| (id, (hidden, has_files)))
+                .collect();
+            archive::read(app, &item, |message| {
+                let id = str_field(&message, "id")?;
+                let (hidden, has_files) = metadata.get(id).copied().ok_or(INTERNAL)?;
+                if hidden
+                    || !message["recalled_at"].is_null()
+                    || matches!(message["kind"].as_str(), Some("system" | "call"))
+                {
+                    return Ok(());
+                }
+                let body = message["body"].as_str().unwrap_or_default();
+                let mut add =
+                    |entry_id: String, name: &str, kind: &str, url: Option<&str>| -> Result<()> {
+                        if !search.is_empty() && !name.to_lowercase().contains(&search) {
+                            return Ok(());
+                        }
+                        let entry = json!({"id":entry_id,"name":name,"size":null,"mime":null,
+                        "created_at":message["created_at"],"message_id":id,"kind":kind,"url":url});
+                        let key = content_key(&entry)?;
+                        if cursor.as_ref().is_none_or(|before| &key < before) {
+                            entries.insert(key, entry);
+                            if entries.len() > limit as usize + 1 {
+                                entries.pop_first();
+                            }
+                        }
+                        Ok(())
+                    };
+                let mut links = content_urls().find_iter(body).enumerate().peekable();
+                if links.peek().is_none() {
+                    if !has_files && kind != "link" && !body.trim().is_empty() {
+                        add(format!("{id}:note"), body, "note", None)?;
+                    }
+                } else if kind != "note" {
+                    for (index, found) in links {
+                        let url = found
+                            .as_str()
+                            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+                        if url
+                            .split_once("://")
+                            .is_some_and(|(_, rest)| !rest.is_empty())
+                        {
+                            add(format!("{id}:link:{}", index + 1), url, "link", Some(url))?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        items = entries.into_values().rev().collect();
+    }
+    tx.commit().await?;
+    let next_before = if items.len() > limit as usize {
+        items.pop();
+        let last = items.last().ok_or(INTERNAL)?;
+        Some(format!(
+            "{}|{}",
+            str_field(last, "created_at")?,
+            str_field(last, "id")?
+        ))
+    } else {
+        None
+    };
+    Ok(json!({"items":items,"next_before":next_before}))
+}
+
 pub async fn list_messages(app: &State, user: &str, conv: &str, query: &Value) -> Result {
     let before = cursor(query, "before")?;
     let after = cursor(query, "after")?;

@@ -1,3 +1,4 @@
+import { MotionSettings } from '../components/chat/MotionSettings.tsx';
 import { LANGUAGES, useT, type TKey } from '../i18n/index.ts';
 import { setLocalPreferences, usePreferences, type UserPreferences } from '../services/preferenceStore.ts';
 import { chatInput } from '../components/chat/ChatLogin.tsx';
@@ -5,7 +6,6 @@ import { chatInput } from '../components/chat/ChatLogin.tsx';
 const controls = {
   theme: [['light', 'prefs.light'], ['dark', 'prefs.dark'], ['system', 'prefs.system']],
   fontScale: [['sm', 'prefs.small'], ['md', 'prefs.medium'], ['lg', 'prefs.large']],
-  reduceMotion: [['system', 'prefs.system'], ['on', 'prefs.on'], ['off', 'prefs.off']],
 } as const satisfies Record<string, readonly (readonly [string, TKey])[]>;
 
 export function DisplaySettings() {
@@ -26,7 +26,7 @@ export function DisplaySettings() {
     </label>
     {select('theme', 'prefs.theme')}
     {select('fontScale', 'prefs.font')}
-    {select('reduceMotion', 'prefs.motion')}
+    <MotionSettings />
     <label className="grid gap-1">{t('prefs.chrome')}
       <input className={chatInput} type="color" value={prefs.chromeColor} onChange={event => setLocalPreferences({ chromeColor: event.target.value })} />
     </label>

@@ -22,6 +22,7 @@ let config;
 let language;
 let strings;
 let mode;
+let transitionEffects;
 let quitting = false;
 let mutedUntil = 0;
 let muteTimer;
@@ -131,6 +132,8 @@ function showLocal(nextMode) {
   loadAttempt++;
   clearTimeout(retryTimer);
   mode = nextMode;
+  transitionEffects = undefined;
+  updateMenu();
   void window.loadFile(localPage).catch(error => {
     if (mode === nextMode) console.error('Could not load desktop chat page:', error.message);
   });
@@ -156,6 +159,8 @@ function connect() {
   if (!net.isOnline()) return showLocal('offline');
   const attempt = ++loadAttempt;
   mode = 'erp';
+  transitionEffects = undefined;
+  updateMenu();
   const url = new URL('/chat-app/?shell=desktop', config.server);
   const conversation = pendingConversation || previousConversation;
   if (conversation) url.searchParams.set('conv', conversation);
@@ -199,6 +204,12 @@ function updateMenu() {
       }
       updateMenu();
     } },
+    { label: strings.transitionEffects, type: 'checkbox', checked: transitionEffects ?? false,
+      enabled: mode === 'erp' && transitionEffects !== undefined, click: item => {
+        const url = httpUrl(window.webContents.getURL());
+        if (mode !== 'erp' || !sameOrigin(url?.href) || url.pathname !== '/chat-app/') return;
+        window.webContents.send('chat:set-transition-effects', item.checked ? 'off' : 'on');
+      } },
     { label: strings.server, click: () => {
       if (mode === 'erp') rememberConversation();
       if (mode !== 'setup') showLocal('setup');
@@ -250,6 +261,12 @@ function registerIpc() {
     if (!trustedFrame(event, 'erp')) return;
     rememberConversation();
     showLocal('offline');
+  });
+  ipcMain.on('chat:transition-effects-state', (event, enabled) => {
+    if (typeof enabled !== 'boolean' || !trustedFrame(event, 'erp') ||
+        httpUrl(event.senderFrame.url)?.pathname !== '/chat-app/' || transitionEffects === enabled) return;
+    transitionEffects = enabled;
+    updateMenu();
   });
   ipcMain.on('chat:badge', (event, count) => {
     if (trustedFrame(event, 'erp') && Number.isSafeInteger(count) && count >= 0 && unread !== count) updateBadge(count);
@@ -354,6 +371,11 @@ function start() {
   contents.setWindowOpenHandler(({ url }) => {
     if (mode === 'erp') external(url);
     return { action: 'deny' };
+  });
+  contents.on('did-start-navigation', event => {
+    if (!event.isMainFrame || event.isSameDocument || transitionEffects === undefined) return;
+    transitionEffects = undefined;
+    updateMenu();
   });
   contents.on('did-stop-loading', openConversation);
   contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {

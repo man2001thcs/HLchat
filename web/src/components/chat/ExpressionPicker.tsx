@@ -3,44 +3,66 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { X } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
 import { chatError, chatExpressionApi, chatMediaUrl, type ChatStickerPack } from '../../services/chatApi.ts';
-import { prefersReducedMotion, usePreferences } from '../../services/preferenceStore.ts';
-import { BottomSheet } from '../common/BottomSheet.tsx';
+import { useReducedMotion } from '../../services/preferenceStore.ts';
+import { BottomSheet, SheetHandle } from '../common/BottomSheet.tsx';
+import { useTransitionDirection } from '../../utils/chatTransitions.ts';
 import { actionButton, field, iconButton } from './Composer.tsx';
 import { EmojiPicker } from './EmojiPicker.tsx';
 
-export function ExpressionPanel({ title, close, children, anchor, alignEnd }: {
-  title: string; close: () => void; children: ReactNode; anchor: RefObject<HTMLElement | null>; alignEnd?: boolean;
+export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd, compact = false, widthRem = 27 }: {
+  title: string; close: () => void; children: ReactNode; anchor: RefObject<HTMLElement | null>;
+  bar?: RefObject<HTMLElement | null>; alignEnd?: boolean; compact?: boolean; widthRem?: number;
 }) {
   const t = useT();
   const [mobile, setMobile] = useState(() => !matchMedia('(min-width: 768px)').matches);
   const panel = useRef<HTMLDivElement>(null);
+  const dismiss = useRef(close);
+  dismiss.current = close;
   const [position, setPosition] = useState<CSSProperties>();
   useLayoutEffect(() => {
-    if (mobile) return;
+    const button = anchor.current;
+    const frame = button?.closest('[data-chat-pane]');
+    const toolbar = bar?.current ?? button;
+    const composer = frame?.querySelector<HTMLElement>('[data-chat-composer]');
+    if (!button || !toolbar) return;
     const reposition = () => {
-      const rect = anchor.current?.getBoundingClientRect();
-      if (!rect) return;
-      const viewport = document.documentElement.clientWidth;
-      const rootRem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      const width = Math.min(27 * rootRem, viewport - 16);
-      const above = rect.top - 8;
-      const below = window.innerHeight - rect.bottom - 8;
-      const openAbove = above >= below;
+      if (!button.isConnected) { dismiss.current(); return; }
+      const rect = button.getBoundingClientRect();
+      const bounds = frame?.getBoundingClientRect() ?? document.documentElement.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      const top = Math.max(bounds.top, viewport?.offsetTop ?? 0);
+      const bottom = Math.min(bounds.bottom, viewport ? viewport.offsetTop + viewport.height : window.innerHeight);
+      const leftEdge = Math.max(0, bounds.left) + 8;
+      const rightEdge = Math.min(document.documentElement.clientWidth, bounds.right) - 8;
+      const rail = toolbar.getBoundingClientRect();
+      const railTop = mobile ? (composer?.offsetWidth ? composer.getBoundingClientRect().top : bottom) : rail.top;
+      const width = mobile ? rightEdge - leftEdge : Math.min(widthRem * parseFloat(getComputedStyle(document.documentElement).fontSize), rightEdge - leftEdge);
+      const above = Math.max(0, railTop - top - 16);
+      const below = Math.max(0, bottom - rail.bottom - 16);
+      const cap = Math.max(0, (bottom - top) * 0.6);
+      const openAbove = mobile || above >= cap || above >= below;
       setPosition({
         width,
-        left: Math.min(viewport - width - 8, Math.max(8, alignEnd ? rect.right - width : rect.left)),
-        ...(openAbove ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
-        maxHeight: Math.min(Math.max(above, below), 28 * rootRem, window.innerHeight * 0.65),
+        left: mobile ? leftEdge : Math.min(rightEdge - width, Math.max(leftEdge, alignEnd ? rect.right - width : rect.left)),
+        ...(openAbove ? { bottom: window.innerHeight - Math.min(railTop, bottom) + 8 } : { top: Math.max(rail.bottom, top) + 8 }),
+        maxHeight: Math.min(openAbove ? above : below, cap),
       });
     };
     reposition();
+    const observer = new ResizeObserver(reposition);
+    for (const element of new Set([button, frame, toolbar, composer])) if (element) observer.observe(element);
     window.addEventListener('resize', reposition);
     document.addEventListener('scroll', reposition, true);
+    window.visualViewport?.addEventListener('resize', reposition);
+    window.visualViewport?.addEventListener('scroll', reposition);
     return () => {
+      observer.disconnect();
       window.removeEventListener('resize', reposition);
       document.removeEventListener('scroll', reposition, true);
+      window.visualViewport?.removeEventListener('resize', reposition);
+      window.visualViewport?.removeEventListener('scroll', reposition);
     };
-  }, [anchor, mobile, alignEnd]);
+  }, [anchor, bar, mobile, alignEnd, widthRem]);
   useEffect(() => {
     const query = matchMedia('(min-width: 768px)');
     const resize = () => setMobile(!query.matches);
@@ -63,18 +85,17 @@ export function ExpressionPanel({ title, close, children, anchor, alignEnd }: {
       document.removeEventListener('keydown', escape);
     };
   }, [anchor, close, mobile]);
-  const body = (dismiss: () => void) => <div role="dialog" aria-modal={mobile || undefined} aria-label={title}
-    className="flex min-h-0 max-h-[inherit] w-full flex-col bg-white text-slate-900">
-    <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3">
+  const contents = <div role="dialog" aria-label={title} className="flex max-h-[inherit] min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl">
+    {mobile && <SheetHandle />}
+    {!compact && <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3">
       <h3 className="min-w-0 truncate text-sm font-bold sm:text-base">{title}</h3>
-      <button type="button" className={iconButton} onClick={dismiss} aria-label={t('common.close')}><X size={18} /></button>
-    </header>
+      <button type="button" className={iconButton} onClick={close} aria-label={t('common.close')}><X size={18} /></button>
+    </header>}
     <div data-sheet-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-3">{children}</div>
   </div>;
-  return mobile ? <BottomSheet onClose={close} panelClass="max-h-[min(28rem,65dvh)] overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)]">
-    {body}
-  </BottomSheet> : createPortal(<div ref={panel} style={position}
-    className="fixed z-[100] overflow-hidden rounded-xl border border-slate-200 shadow-xl">{body(close)}</div>, document.body);
+  if (!position) return null;
+  if (mobile) return <BottomSheet onClose={close} anchored={position} panelClass="max-h-[inherit]">{contents}</BottomSheet>;
+  return createPortal(<div ref={panel} style={position} className="hl-anchored-popover fixed z-[100]">{contents}</div>, document.body);
 }
 
 function Stickers({ select }: { select: (id: string) => void }) {
@@ -107,7 +128,7 @@ function Stickers({ select }: { select: (id: string) => void }) {
         </button>
       </header>
       {pack.mine && <div className="grid grid-cols-4 gap-1 sm:grid-cols-5">
-        {pack.stickers.map(item => <button type="button" key={item.id} className="min-h-10 rounded-lg p-1 hover:bg-slate-100"
+        {pack.stickers.map(item => <button type="button" key={item.id} className="min-h-[44px] rounded-lg p-1 hover:bg-slate-100"
           title={item.emoji} aria-label={t('chat.sendSticker', { emoji: item.emoji })} onClick={() => select(item.id)}>
           <img src={chatMediaUrl(item.url)} alt={item.emoji} loading="lazy" className="aspect-square w-full object-contain" />
         </button>)}
@@ -118,8 +139,7 @@ function Stickers({ select }: { select: (id: string) => void }) {
 
 function Gifs({ upload, select }: { upload: (file: File) => void; select: (token: string) => void }) {
   const t = useT();
-  usePreferences();
-  const reduced = prefersReducedMotion();
+  const reduced = useReducedMotion();
   const [enabled, setEnabled] = useState(false);
   const [query, setQuery] = useState('');
   const [searched, setSearched] = useState('');
@@ -177,7 +197,7 @@ function Gifs({ upload, select }: { upload: (file: File) => void; select: (token
     {error != null && <p role="alert" className="text-sm text-rose-700">{chatError(t, error)}</p>}
     {!busy && !page.results.length && searched && error == null && <p className="text-sm text-slate-600">{t('chat.expressionEmpty')}</p>}
     <div className="grid grid-cols-3 gap-1">
-      {page.results.map((gif, index) => <button type="button" key={gif.token + index} className="min-h-10 min-w-0 rounded-lg border border-slate-200 p-1 text-xs hover:bg-slate-100 [overflow-wrap:anywhere]"
+      {page.results.map((gif, index) => <button type="button" key={gif.token + index} className="min-h-[44px] min-w-0 rounded-lg border border-slate-200 p-1 text-xs hover:bg-slate-100 [overflow-wrap:anywhere]"
         aria-label={gif.title || t('chat.gif')} onClick={() => select(gif.token)}>
         {reduced ? gif.title || t('chat.gif') : <img alt={gif.title || t('chat.gif')} className="aspect-square w-full rounded object-contain"
           loading="lazy" src={chatMediaUrl(gif.preview)} />}
@@ -188,19 +208,22 @@ function Gifs({ upload, select }: { upload: (file: File) => void; select: (token
 }
 
 const tabs = ['emoji', 'sticker', 'gif'] as const;
-export function ExpressionPicker({ close, emoji, sticker, gif, uploadGif, anchor }: {
-  anchor: RefObject<HTMLElement | null>; close: () => void; emoji: (value: string) => void; sticker: (id: string) => void; gif: (token: string) => void;
+export function ExpressionPicker({ close, emoji, sticker, gif, uploadGif, anchor, bar }: {
+  bar: RefObject<HTMLElement | null>; anchor: RefObject<HTMLElement | null>; close: () => void; emoji: (value: string) => void; sticker: (id: string) => void; gif: (token: string) => void;
   uploadGif: (file: File) => void;
 }) {
   const t = useT();
   const [tab, setTab] = useState<typeof tabs[number]>('emoji');
-  return <ExpressionPanel title={t('chat.expressionPicker')} close={close} anchor={anchor}>
+  const content = useTransitionDirection(tabs.indexOf(tab), 12);
+  return <ExpressionPanel title={t('chat.expressionPicker')} close={close} anchor={anchor} bar={bar}>
     <div className="mb-2 flex flex-wrap gap-1" aria-label={t('chat.expressionPicker')}>
-      {tabs.map(key => <button key={key} type="button" aria-pressed={key === tab} className={'min-h-10 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100' + (key === tab ? ' bg-slate-100' : '')}
+      {tabs.map(key => <button key={key} type="button" aria-pressed={key === tab} className={'min-h-[44px] rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100' + (key === tab ? ' bg-slate-100' : '')}
         onClick={() => setTab(key)}>{t(`chat.${key}`)}</button>)}
     </div>
-    {tab === 'emoji' && <EmojiPicker select={emoji} />}
-    {tab === 'sticker' && <Stickers select={sticker} />}
-    {tab === 'gif' && <Gifs upload={uploadGif} select={gif} />}
+    <div ref={content}>
+      {tab === 'emoji' && <EmojiPicker select={emoji} />}
+      {tab === 'sticker' && <Stickers select={sticker} />}
+      {tab === 'gif' && <Gifs upload={uploadGif} select={gif} />}
+    </div>
   </ExpressionPanel>;
 }

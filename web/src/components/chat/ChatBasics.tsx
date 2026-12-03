@@ -68,7 +68,7 @@ export function ChatDirectory({ userId, close, open }: {
     {profile ? <>
       <button type="button" className={actionButton} onClick={() => setProfile(undefined)}>{t('chat.back')}</button>
       <div className="flex items-center gap-2">
-        <ChatAvatar name={profile.name} source={profile.avatar} />
+        <ChatAvatar id={profile.id} online={profile.online} name={profile.name} source={profile.avatar} />
         <div className="min-w-0 break-words text-sm">
           <p className="font-semibold">{profile.name}</p><p>{profile.department}</p>
           {profile.phone && <p>{profile.phone}</p>}
@@ -92,7 +92,7 @@ export function ChatDirectory({ userId, close, open }: {
         <ul className="divide-y divide-slate-200">{rows.filter(person => person.id !== userId && !person.retired).map(person => <li key={person.id}>
           <button type="button" className="flex min-h-10 w-full min-w-0 items-center gap-2 px-1 py-2 text-left text-sm hover:bg-slate-100" disabled={busy}
             onClick={() => void run(async () => setProfile(await chatBasicsApi.profile(person.id)))}>
-            <ChatAvatar name={person.name} source={person.avatar} small />
+            <ChatAvatar id={person.id} name={person.name} source={person.avatar} small />
             <span className="min-w-0 break-words">{person.name}<span className="block text-xs text-slate-600">{person.department}</span></span>
           </button>
         </li>)}</ul>}

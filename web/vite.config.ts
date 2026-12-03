@@ -33,7 +33,7 @@ function chatShell(): Plugin {
           /\/src\/(App\.tsx|components\/(?!chat\/|common\/)|services\/(apiClient|preferences)\.ts|i18n\/faceKiosk\.ts)/.test(id.replaceAll('\\', '/')));
         if (leak) throw new Error('Unexpected ERP module in HLchat: ' + leak);
       }
-      const files = ['manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'maskable-512.png', ...assets];
+      const files = ['manifest.webmanifest', 'logo.svg', 'icon.svg', 'icon-192.png', 'icon-512.png', 'maskable-512.png', ...assets];
       const shell = [base, ...files.map(file => base + file)];
       const workerPath = resolve(outDir, 'sw.js');
       const worker = readFileSync(workerPath, 'utf8');

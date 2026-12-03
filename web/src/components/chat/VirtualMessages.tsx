@@ -1,3 +1,4 @@
+import { playChatEntrance } from '../../utils/chatTransitions.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 const estimatedHeight = 90;
@@ -14,10 +15,11 @@ function rowAt(offsets: number[], pixel: number) {
   return low;
 }
 
-export function VirtualMessages<T extends { message: { id: string } }>({ rows, timeline, atBottom, targetId, reveal, render }: {
+export function VirtualMessages<T extends { message: { id: string; seq: string } }>({ rows, timeline, atBottom, live, targetId, reveal, render }: {
   rows: T[];
   timeline: RefObject<HTMLDivElement | null>;
   atBottom: RefObject<boolean>;
+  live: boolean;
   targetId?: string;
   reveal?: { id: string };
   render: (row: T) => ReactNode;
@@ -36,6 +38,7 @@ export function VirtualMessages<T extends { message: { id: string } }>({ rows, t
     return { offsets, indexes, rows };
   }, [rows, measurement]);
   const previous = useRef<{ layout: typeof layout; top: number } | null>(null);
+  const newest = useRef<bigint | null>(null);
   const shownTarget = useRef<string | undefined>(undefined);
   const lastReveal = useRef<typeof reveal>(undefined);
   const { offsets, indexes } = layout;
@@ -96,6 +99,20 @@ export function VirtualMessages<T extends { message: { id: string } }>({ rows, t
     const height = scroller.clientHeight;
     setView(current => current.top === nextTop && current.height === height ? current : { top: nextTop, height });
   }, [layout, offsets, indexes, timeline, atBottom, targetId, reveal]);
+
+  useLayoutEffect(() => {
+    if (!live) return;
+    const latest = rows.at(-1)?.message.seq;
+    const before = newest.current;
+    if (latest && (before === null || BigInt(latest) > before)) newest.current = BigInt(latest);
+    else if (before === null) newest.current = 0n;
+    if (before === null || newest.current === before) return;
+    const visibleRows = list.current?.children;
+    rows.slice(first, end).forEach(({ message }, index) => {
+      const node = visibleRows?.[index];
+      if (BigInt(message.seq) > before && node instanceof HTMLElement) playChatEntrance(node, 0, 6);
+    });
+  }, [rows, first, end, live]);
 
   useLayoutEffect(() => {
     const content = list.current;

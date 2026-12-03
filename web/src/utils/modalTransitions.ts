@@ -40,10 +40,14 @@ function startAfterFrames(el: HTMLElement, attr: string) {
 }
 
 function playExit(overlay: HTMLElement) {
+  const call = overlay.dataset.chatCall;
+  if (call && Array.from(document.querySelectorAll<HTMLElement>('[data-chat-call]:not([data-modal-ghost])'))
+    .some(node => node.dataset.chatCall === call)) return;
   const ghost = overlay.cloneNode(true) as HTMLElement;
   ghost.setAttribute('data-modal-ghost', '');
   ghost.setAttribute('data-modal-wait', '');
   ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
   ghost.removeAttribute('id');
   ghost.querySelectorAll('[id]').forEach((e) => e.removeAttribute('id'));
   ghost.style.pointerEvents = 'none';
@@ -68,6 +72,9 @@ export function installModalTransitions() {
     },
     { capture: true, passive: true }
   );
+  window.addEventListener('hlchat:motion-change', () => {
+    if (prefersReducedMotion()) document.querySelectorAll('[data-modal-ghost]').forEach(node => node.remove());
+  });
   new MutationObserver((records) => {
     if (document.querySelector('[data-chat-screen-locked]')) {
       document.querySelectorAll('[data-modal-ghost]').forEach(node => node.remove());

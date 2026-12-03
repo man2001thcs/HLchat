@@ -369,6 +369,19 @@ export const chatAuthApi = {
 };
 
 const conv = (id: string) => '/conversations/' + encodeURIComponent(id);
+export type ConversationContentKind = 'all' | 'media' | 'file' | 'link' | 'note';
+export interface ConversationContentItem {
+  id: string;
+  name: string;
+  size: number | null;
+  mime: string | null;
+  url: string | null;
+  created_at: string;
+  message_id: string;
+  kind: Exclude<ConversationContentKind, 'all'>;
+}
+export interface ConversationContentPage { items: ConversationContentItem[]; next_before: string | null }
+
 export const chatApi = {
   callIce: () => request<{ iceServers: RTCIceServer[] }>('/calls/ice', 'GET'),
   conversations: (signal?: AbortSignal) => request<{ conversations: ChatConversation[] }>('/conversations', 'GET', undefined, signal),
@@ -394,6 +407,8 @@ export const chatApi = {
     request<{ messages: ChatMessage[] }>('/search?' + new URLSearchParams({
       q, includeArchive: includeArchive ? '1' : '0', ...(conversationId ? { conversationId } : {}),
     }), 'GET', undefined, signal),
+  conversationContent: (id: string, kind: ConversationContentKind, q: string, before: string, signal: AbortSignal) =>
+    request<ConversationContentPage>(conv(id) + '/attachments?' + new URLSearchParams({ kind, q, before, limit: '30' }), 'GET', undefined, signal),
   async attachment(id: string, signal?: AbortSignal) {
     const { link } = await request<{ link: string }>('/attachments/' + encodeURIComponent(id), 'GET', undefined, signal);
     return chatBase().replace(/\/chat-api$/, '') + link;

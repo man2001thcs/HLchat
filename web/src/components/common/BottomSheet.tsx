@@ -6,12 +6,13 @@
 //  - desktop="center": màn hình >= md hiện hộp giữa màn hình (mờ + phóng nhẹ, không kéo). desktop="none": chỉ dùng trên điện thoại.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { prefersReducedMotion } from '../../services/preferenceStore.ts';
+import { useReducedMotion } from '../../services/preferenceStore.ts';
 
 interface Props {
   onClose: () => void;
   /** Đang bận (vd đang nói) -> không đóng bằng kéo / bấm nền */
   locked?: boolean;
+  anchored?: React.CSSProperties;
   desktop?: 'center' | 'none';
   /** Lớp z-index của lớp phủ */
   zClass?: string;
@@ -21,7 +22,7 @@ interface Props {
   children: React.ReactNode | ((close: () => void) => React.ReactNode);
 }
 
-const DURATION = 280;
+const DURATION = 220;
 // Chậm dần mượt về cuối (ease-out mạnh) - cảm giác "đặt xuống" nhẹ nhàng
 const EASE = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
@@ -31,10 +32,11 @@ export const SheetHandle: React.FC<{ className?: string }> = ({ className = '' }
   </div>
 );
 
-export const BottomSheet: React.FC<Props> = ({ onClose, locked, desktop = 'none', zClass = 'z-[110]', panelClass = '', children }) => {
+export const BottomSheet: React.FC<Props> = ({ onClose, locked, desktop = 'none', zClass = 'z-[110]', panelClass = '', anchored, children }) => {
   const isMobile = () => desktop === 'none' || window.innerWidth < 768;
-  const reduce = typeof window !== 'undefined' && prefersReducedMotion();
-  const [shown, setShown] = useState(false);
+  const reduce = useReducedMotion();
+  const [shown, setShown] = useState(reduce);
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const closingRef = useRef(false);
   // Kéo: ghi thẳng style vào phần tử (không setState mỗi lần ngón tay di chuyển -> không dựng lại nội dung bảng)
   const dragRef = useRef<{ y: number; t: number; ok: boolean; dy: number; active: boolean } | null>(null);
@@ -55,21 +57,37 @@ export const BottomSheet: React.FC<Props> = ({ onClose, locked, desktop = 'none'
     };
   }, []);
 
+  const finishClose = useCallback(() => {
+    if (reduce) onClose();
+    else closeTimer.current = setTimeout(() => {
+      closeTimer.current = undefined;
+      onClose();
+    }, DURATION);
+  }, [onClose, reduce]);
+
+  useEffect(() => {
+    if (!reduce || closeTimer.current === undefined) return;
+    clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
+    onClose();
+  }, [onClose, reduce]);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
   const close = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
     setShown(false);
-    setTimeout(onClose, reduce ? 0 : DURATION);
-  }, [onClose, reduce]);
+    finishClose();
+  }, [finishClose]);
 
   // Esc đóng bảng trên cùng (trừ khi đang khóa); bỏ qua nếu một hộp thoại / modal khác đã xử lý phím
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || lockedRef.current) return;
-      const sheets = document.querySelectorAll('[data-sheet="true"]');
+      const sheets = document.querySelectorAll('[data-sheet]');
       const panel = panelRef.current;
-      if (!panel || sheets[sheets.length - 1] !== panel.closest('[data-sheet="true"]')) return;
-      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (!panel || sheets[sheets.length - 1] !== panel.closest('[data-sheet]')) return;
+      const dialogs = document.querySelectorAll('[role="dialog"]:not([data-modal-ghost])');
       const top = dialogs[dialogs.length - 1];
       if (top && !panel.contains(top) && !top.contains(panel)) return;
       e.preventDefault();
@@ -117,20 +135,21 @@ export const BottomSheet: React.FC<Props> = ({ onClose, locked, desktop = 'none'
       // Trượt nốt xuống từ vị trí đang kéo rồi gỡ
       closingRef.current = true;
       setDragStyles(panelRef.current?.offsetHeight || 600, true);
-      setTimeout(onClose, reduce ? 0 : DURATION);
+      finishClose();
     } else setDragStyles(0, true); // bật về
   };
 
+  const visible = shown || (reduce && !closingRef.current);
   const mobile = isMobile();
   const panelStyle: React.CSSProperties = mobile
     ? {
-        transform: shown ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)',
+        transform: visible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)',
         transition: reduce ? 'none' : `transform ${DURATION}ms ${EASE}`,
         willChange: 'transform',
       }
     : {
-        transform: shown ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 12px, 0) scale(0.97)',
-        opacity: shown ? 1 : 0,
+        transform: visible ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 12px, 0) scale(0.97)',
+        opacity: visible ? 1 : 0,
         transition: reduce ? 'none' : `transform ${DURATION}ms ${EASE}, opacity ${Math.round(DURATION * 0.7)}ms ease-out`,
         willChange: 'transform, opacity',
       };
@@ -140,11 +159,11 @@ export const BottomSheet: React.FC<Props> = ({ onClose, locked, desktop = 'none'
       {/* Nền tối đặc, chỉ chuyển opacity (GPU) - không làm mờ nền (backdrop-filter phải tính lại mỗi khung hình -> giật) */}
       <div
         ref={backdropRef}
-        className="absolute inset-0 bg-slate-950/70"
-        style={{ opacity: shown ? 1 : 0, transition: reduce ? 'none' : `opacity ${DURATION}ms ease`, willChange: 'opacity' }}
+        className={'absolute inset-0' + (anchored ? '' : ' bg-slate-950/70')}
+        style={{ opacity: visible ? 1 : 0, transition: reduce ? 'none' : `opacity ${DURATION}ms ease`, willChange: 'opacity' }}
         onClick={() => !locked && close()}
       />
-      <div className={`absolute inset-x-0 bottom-0 ${desktop === 'center' ? 'md:inset-0 md:flex md:items-center md:justify-center md:pointer-events-none' : ''}`}>
+      <div style={anchored} className={`absolute pointer-events-none inset-x-0 bottom-0 ${desktop === 'center' ? 'md:inset-0 md:flex md:items-center md:justify-center md:pointer-events-none' : ''}`}>
         <div
           ref={panelRef}
           className={`relative pointer-events-auto ${panelClass}`}

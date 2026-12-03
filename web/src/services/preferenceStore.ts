@@ -65,6 +65,7 @@ let systemMotion: MediaQueryList | null = null;
 export function normalizePreferences(raw: Partial<UserPreferences>): UserPreferences {
   return { ...DEFAULT_PREFERENCES, ...raw,
     headerPosition: ['top', 'left', 'right'].includes(raw?.headerPosition as string) ? raw.headerPosition! : 'top',
+    reduceMotion: raw.reduceMotion === 'on' || raw.reduceMotion === 'off' ? raw.reduceMotion : 'system',
     headerPinned: typeof raw?.headerPinned === 'boolean' ? raw.headerPinned : false,
     subtabs: raw?.subtabs && typeof raw.subtabs === 'object' && !Array.isArray(raw.subtabs) ? raw.subtabs : {},
   };
@@ -113,6 +114,15 @@ export function prefersReducedMotion(): boolean {
   return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
+function subscribeMotion(listener: () => void) {
+  window.addEventListener('hlchat:motion-change', listener);
+  return () => window.removeEventListener('hlchat:motion-change', listener);
+}
+
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeMotion, prefersReducedMotion);
+}
+
 function apply(p: UserPreferences) {
   const html = document.documentElement;
   const theme = resolvedTheme(p);
@@ -123,7 +133,10 @@ function apply(p: UserPreferences) {
   html.dataset.toast = p.toastPosition;
   html.dataset.font = p.fontScale;
   html.lang = p.language === 'zh' ? 'zh-CN' : p.language;
-  html.classList.toggle('reduce-motion', prefersReducedMotion());
+  const reduced = prefersReducedMotion();
+  const motionChanged = html.classList.contains('reduce-motion') !== reduced;
+  html.classList.toggle('reduce-motion', reduced);
+  if (motionChanged) window.dispatchEvent(new Event('hlchat:motion-change'));
   html.style.setProperty('--app-chrome', clampChromeColor(p.chromeColor));
   const themeColor = document.querySelector('meta[name="theme-color"]');
   themeColor?.setAttribute('content', themeColor.hasAttribute('data-chat-theme') && theme === 'light' ? '#f8fafc' : clampChromeColor(p.chromeColor));

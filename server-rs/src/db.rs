@@ -5,8 +5,18 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
+/// node-postgres hiểu `sslmode=no-verify` (TLS, không kiểm chứng chỉ); sqlx không có giá trị này
+/// nên đổi sang `require` (sqlx: mã hóa, không xác minh chứng chỉ) để cùng URL chạy được cả Node lẫn Rust.
+fn normalize_url(url: &str) -> std::borrow::Cow<'_, str> {
+    if url.contains("sslmode=no-verify") {
+        url.replace("sslmode=no-verify", "sslmode=require").into()
+    } else {
+        url.into()
+    }
+}
+
 pub async fn connect(url: &str) -> Result<PgPool> {
-    let options = url
+    let options = normalize_url(url)
         .parse::<PgConnectOptions>()?
         .statement_cache_capacity(32);
     Ok(PgPoolOptions::new()
@@ -80,4 +90,26 @@ pub async fn last_message(db: &mut PgConnection, id: &str) -> Result<()> {
         FROM chat_messages m WHERE c.id=m.conversation_id AND c.max_seq=m.seq AND m.id=$1")
         .bind(id).execute(db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_url;
+
+    #[test]
+    fn maps_node_no_verify_sslmode() {
+        assert_eq!(
+            normalize_url("postgres://u:p@h/db?sslmode=no-verify"),
+            "postgres://u:p@h/db?sslmode=require"
+        );
+        assert_eq!(
+            normalize_url("postgres://u:p@h/db?sslmode=verify-full"),
+            "postgres://u:p@h/db?sslmode=verify-full"
+        );
+        assert!(
+            "postgres://u:p@h/db?sslmode=require"
+                .parse::<sqlx::postgres::PgConnectOptions>()
+                .is_ok()
+        );
+    }
 }

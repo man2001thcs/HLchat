@@ -6,7 +6,7 @@ use axum::{
     body::{Body, to_bytes},
     extract::{
         ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Multipart, Path, Request,
-        State as AppState, WebSocketUpgrade,
+        State as AppState, WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection,
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
@@ -160,9 +160,19 @@ async fn ws(
     AppState(app): AppState<State>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
+    upgrade: std::result::Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let ip = peer(&app, &headers, address);
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(_) if !headers.contains_key(header::UPGRADE) => {
+            return match auth::authenticate(&app, authorization(&headers), &ip).await {
+                Ok(_) => parser_error(StatusCode::NOT_FOUND),
+                Err(error) => error.into_response(),
+            };
+        }
+        Err(error) => return error.into_response(),
+    };
     upgrade
         .max_frame_size(64 * 1024)
         .max_message_size(64 * 1024)

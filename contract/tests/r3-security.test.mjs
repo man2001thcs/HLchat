@@ -106,3 +106,15 @@ test('ES256 passkey registration, unlock and login, single-use challenge and aud
   const global = await request('GET', '/admin/auth-events', { token: owner });
   assert.ok(global.events.some(entry => entry.event === 'new_device'));
 });
+
+test('public passkey options exceed their per-IP limit after 30 challenges', async () => {
+  const ip = '198.51.100.93';
+  for (let i = 0; i < 30; i++) {
+    await request('POST', '/auth/passkey/options', {
+      ip, expect: { challengeId: 'string', options: {
+        rpId: 'string', challenge: 'string', timeout: 'number', userVerification: 'string',
+      } },
+    });
+  }
+  await request('POST', '/auth/passkey/options', { ip, status: 429, code: 'CHAT_RATE_LIMIT' });
+});

@@ -33,3 +33,18 @@ export async function seedR1(database, directory, jwtSecret) {
   }
   return JSON.stringify({ phone, code, conv, live, message });
 }
+
+export async function seedPreview(database) {
+  const url = 'https://preview.example.test/' + randomUUID();
+  const client = new pg.Client({ connectionString: database, connectionTimeoutMillis: 5000 });
+  try {
+    await client.connect();
+    await client.query('INSERT INTO chat_link_previews(url_hash, preview) VALUES ($1, $2)', [
+      createHash('sha256').update(url).digest('hex'),
+      { title: 'Contract preview', description: 'Cached metadata' },
+    ]);
+  } finally {
+    await client.end();
+  }
+  return url;
+}

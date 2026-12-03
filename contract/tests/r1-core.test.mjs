@@ -125,6 +125,7 @@ test('WS first-frame authentication and membership fanout for chat, read and typ
   const sender = await socket(t, owner);
   const peer = await socket(t, alice);
   const stranger = await socket(t, outsider);
+  await request('GET', '/ws', { status: 401, code: 'CHAT_AUTH_INVALID' });
   await socket(t, randomBytes(32).toString('base64url'), { rejected: true });
   const { seq } = await sendMessage(owner, conv, { body: 'WS contract' });
   const event = (client, type) => client.next(entry => entry.type === type && entry.conv === conv);
@@ -199,4 +200,88 @@ test('archived message gzip pagination and search, and 15-minute message edit de
       status: 403, code: 'CHAT_EDIT_EXPIRED',
     });
   }
+});
+
+test('invalid activation, logout and signed avatar inputs', async () => {
+  await request('POST', '/auth/activate', {
+    body: { phone: phone(), code: 'invalid', password: password() },
+    status: 401, code: 'CHAT_AUTH_INVALID',
+  });
+  await request('POST', '/auth/logout', {
+    body: { refreshToken: 'invalid' }, status: 401, code: 'CHAT_AUTH_INVALID',
+  });
+  await request('GET', '/avatars/' + alice.accountId, { status: 404, code: 'CHAT_NOT_FOUND' });
+});
+
+test('member receives edit and recall notifications while outsider receives neither', async t => {
+  const { id: conv } = await group(owner, alice);
+  const { id } = await sendMessage(owner, conv, { body: 'Original' });
+  const peer = await socket(t, alice);
+  const stranger = await socket(t, outsider);
+  const next = () => peer.next(event => event.conv === conv);
+  const edited = await request('PATCH', '/messages/' + id, { token: owner, body: { body: 'Edited' } });
+  assert.equal(edited.body, 'Edited');
+  assert.deepEqual(await next(), { type: 'chat', conv });
+  const recalled = await request('DELETE', '/messages/' + id, { token: owner });
+  assert.equal(typeof recalled.recalled_at, 'string');
+  assert.deepEqual(await next(), { type: 'chat', conv });
+  await delay(200);
+  assert.ok(stranger.events.every(event => event.conv !== conv));
+});
+
+const accessRoutes = [
+  ['DELETE', '/conversations/:id/members', false],
+  ['DELETE', '/messages/:id', false],
+  ['GET', '/admin/accounts', true],
+  ['GET', '/attachments/:id', false],
+  ['GET', '/conversations', false],
+  ['GET', '/conversations/:id/archive', false],
+  ['GET', '/conversations/:id/messages', false],
+  ['GET', '/conversations/saved', false],
+  ['GET', '/me', false],
+  ['GET', '/messages/:id', false],
+  ['GET', '/search', false],
+  ['GET', '/settings', false],
+  ['GET', '/users', false],
+  ['PATCH', '/admin/accounts', true],
+  ['PATCH', '/conversations/:id', false],
+  ['PATCH', '/conversations/:id/me', false],
+  ['PATCH', '/me', false],
+  ['PATCH', '/messages/:id', false],
+  ['POST', '/admin/accounts', true],
+  ['POST', '/admin/channels', true],
+  ['POST', '/conversations', false],
+  ['POST', '/conversations/:id/attachments', false],
+  ['POST', '/conversations/:id/members', false],
+  ['POST', '/conversations/:id/messages', false],
+  ['POST', '/conversations/:id/read', false],
+  ['POST', '/conversations/:id/typing', false],
+  ['PUT', '/settings', true],
+];
+
+for (const [method, route, adminOnly] of accessRoutes) {
+  test(method + ' ' + route + ' rejects ' + (adminOnly ? 'a non-admin' : 'missing credentials'), async () => {
+    const path = route.replace(/:\w+/g, () => randomUUID());
+    await request(method, path, adminOnly
+      ? { token: alice, status: 403, code: 'CHAT_NOT_MEMBER' }
+      : { status: 401, code: 'CHAT_AUTH_INVALID' });
+  });
+}
+
+test('directory, settings and base conversation preferences', async () => {
+  await request('GET', '/users?q=' + randomUUID(), { token: alice, expect: { users: [] } });
+  const settings = {
+    archive_after_days: 'number', push_preview: 'boolean', gif_search_enabled: 'boolean', link_preview_enabled: 'boolean',
+  };
+  await request('PUT', '/settings', { token: owner, body: { archiveAfterDays: 90 }, expect: settings });
+  const read = await request('GET', '/settings', { token: alice, expect: { ...settings, gif_search_available: 'boolean' } });
+  assert.equal(read.archive_after_days, 90);
+  const { id } = await group(owner, alice);
+  const path = '/conversations/' + id + '/me';
+  await request('PATCH', path, { token: outsider, body: { pinned: true }, status: 403, code: 'CHAT_NOT_MEMBER' });
+  const state = await request('PATCH', path, {
+    token: alice, body: { pinned: true },
+    expect: { archived: 'boolean', pinned: 'boolean', marked_unread: 'boolean', draft: 'string', muted_until: null },
+  });
+  assert.equal(state.pinned, true);
 });

@@ -149,6 +149,7 @@ export async function withServer(target, task, { schemaOnly = false } = {}) {
       VAPID_PRIVATE_KEY: vapid.getPrivateKey().toString('base64url'),
       VAPID_SUBJECT: 'mailto:contract@example.test',
       REDIS_URL: redis,
+      CHAT_BOT_WEBHOOK_ALLOW: '127.0.0.1',
     };
     const command = target === 'node'
       ? [process.execPath, ['--import', join(root, 'node_modules/tsx/dist/loader.mjs'), join(root, 'server/src/main.ts')]]
@@ -171,6 +172,15 @@ export async function withServer(target, task, { schemaOnly = false } = {}) {
     }
     return await task({
       base, database: url.href, directory, signal: interrupted.signal,
+      async withoutDatabase(check) {
+        await admin.query('ALTER DATABASE "' + name + '" ALLOW_CONNECTIONS false');
+        try {
+          await admin.query('SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1', [name]);
+          return await check();
+        } finally {
+          await admin.query('ALTER DATABASE "' + name + '" ALLOW_CONNECTIONS true');
+        }
+      },
       testEnv: {
         CONTRACT_BASE_URL: base, CONTRACT_ERP_FIXTURE_URL: mock.issuer,
         CONTRACT_TURN_SECRET: turnSecret, CONTRACT_JWT_SECRET: jwtSecret,

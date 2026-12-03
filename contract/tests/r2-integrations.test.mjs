@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { before, test } from 'node:test';
-import { admin, erp, group, member, ok, png, request, sendMessage, socket, upload } from '../helpers.mjs';
+import { admin, erp, group, member, ok, png, request, sendMessage, shape, socket, upload } from '../helpers.mjs';
 
-let owner, peer;
+let owner, peer, outsider;
 before(async () => {
   owner = await admin();
   peer = await member(owner);
+  outsider = await member(owner);
 });
 
 test('ERP OAuth verifies ES256 signatures with the issuer JWKS', async () => {
@@ -36,15 +38,41 @@ test('call rings, accepts, rejects a busy caller and records history', async t =
   const { id: conv } = await group(owner, peer);
   const { id: other } = await group(owner, peer);
   const caller = await socket(t, owner);
-  const callee = await socket(t, peer);
+  const targetDevice = randomUUID();
+  const callee = await socket(t, peer, { device: targetDevice });
+  const otherDevice = await socket(t, peer);
+  const stranger = await socket(t, outsider);
   caller.send({ type: 'call-start', conv, media: 'audio' });
   const ring = await callee.next(event => event.type === 'call-ring' && event.conv === conv);
+  assert.deepEqual(shape(ring), {
+    type: 'string', conv: 'string', callId: 'string', status: 'string', media: 'string', startedBy: 'string',
+    device: null, participants: [
+      { account_id: 'string', name: 'string', state: 'string', audio: 'boolean', video: 'boolean' },
+      { account_id: 'string', name: 'string', state: 'string', audio: 'boolean', video: 'boolean' },
+    ],
+  });
   assert.equal(ring.status, 'ringing');
   assert.equal(ring.startedBy, owner.accountId);
   assert.equal(ring.media, 'audio');
   assert.equal(ring.participants.length, 2);
   callee.send({ type: 'call-accept', callId: ring.callId });
   await caller.next(event => event.type === 'call-update' && event.callId === ring.callId && event.status === 'active');
+  const callId = ring.callId;
+  const data = { type: 'offer', sdp: 'v=0\r\n' };
+  caller.send({ type: 'call-signal', callId, to: peer.accountId, data });
+  assert.deepEqual(await callee.next(event => event.type === 'call-signal'), {
+    type: 'call-signal', callId, conv, from: owner.accountId, data, targetDevice,
+  });
+  caller.send({ type: 'call-media', callId, audio: false, video: false });
+  for (const ws of [caller, callee, otherDevice]) {
+    assert.deepEqual(await ws.next(event => event.type === 'call-media'), {
+      type: 'call-media', callId, conv, from: owner.accountId, audio: false, video: false,
+    });
+  }
+  stranger.send({ type: 'call-start', conv, media: 'audio' });
+  assert.deepEqual(await stranger.next(event => event.type === 'call-error'), {
+    type: 'call-error', code: 'CHAT_NOT_MEMBER', request: 'call-start',
+  });
   caller.send({ type: 'call-start', conv: other, media: 'audio' });
   assert.deepEqual(await caller.next(event => event.type === 'call-error'), {
     type: 'call-error', request: 'call-start', code: 'CHAT_CALL_BUSY',
@@ -54,123 +82,194 @@ test('call rings, accepts, rejects a busy caller and records history', async t =
   const { calls } = await request('GET', '/calls?conversationId=' + conv, { token: peer });
   assert.equal(calls[0].id, ring.callId);
   assert.equal(calls[0].status, 'ended');
+  await request('GET', '/calls?conversationId=' + conv, { token: outsider, status: 403, code: 'CHAT_NOT_MEMBER' });
+  await delay(200);
+  assert.ok(stranger.events.every(event => event.conv !== conv));
+  assert.ok(otherDevice.events.every(event => event.type !== 'call-signal' || event.callId !== callId));
+  assert.ok(caller.events.every(event => event.type !== 'call-signal' || event.callId !== callId));
+
+  caller.send({ type: 'call-start', conv: other, media: 'audio' });
+  const declined = await callee.next(event => event.type === 'call-ring' && event.conv === other);
+  callee.send({ type: 'call-decline', callId: declined.callId });
+  await caller.next(event => event.type === 'call-update' && event.callId === declined.callId && event.status === 'declined');
+  await delay(200);
+  assert.ok(stranger.events.every(event => event.conv !== other));
 });
 
 
-const botRequest = (bot, method, body, options = {}) =>
-  request('POST', '/bot' + encodeURIComponent(bot.token) + '/' + method, { body, ...options });
+function botClient(verb) {
+  return (bot, method, body, options = {}) => {
+    const path = '/bot' + encodeURIComponent(bot.token) + '/' + method;
+    if (verb === 'POST' || body instanceof FormData) return request(verb, path, { body, ...options });
+    const query = new URLSearchParams(Object.entries(body)
+      .map(([key, value]) => [key, typeof value === 'object' ? JSON.stringify(value) : String(value)]));
+    return request(verb, path + '?' + query, options);
+  };
+}
 const botError = { ok: 'boolean', error_code: 'number', description: 'string' };
 const createBot = (username, extra = {}) => request('POST', '/admin/bots', {
   token: owner, body: { username, display_name: username, can_initiate: true, ...extra },
   expect: { id: 'string', token: 'string' },
 });
 
-test('Bot API lifecycle, getMe, sendMessage, private group updates and webhook URL rejection', async () => {
-  const bot = await createBot('contract_bot');
-  const directory = await request('GET', '/bots', { token: peer });
-  assert.ok(directory.some(row => row.id === bot.id));
-  await request('GET', '/admin/bots', { token: owner });
-  const { result } = await botRequest(bot, 'getMe', {}, {
-    expect: { ok: 'boolean', result: {
-      id: 'string', display_name: 'string', username: 'string', first_name: 'string', is_bot: 'boolean', description: 'string',
-    } },
+for (const verb of ['POST', 'GET']) {
+  const botRequest = botClient(verb);
+  const suffix = verb.toLowerCase();
+  test(verb + ' Bot API lifecycle, getMe, sendMessage, private group updates and webhook URL rejection', async () => {
+    const bot = await createBot('contract_' + suffix + '_bot');
+    const webhook = process.env.CONTRACT_ERP_FIXTURE_URL + '/contract-webhook';
+    await botRequest(bot, 'setWebhook', { url: webhook }, { expect: { ok: 'boolean', result: 'boolean' } });
+    assert.deepEqual(await botRequest(bot, 'getWebhookInfo', {}), {
+      ok: true, result: { url: webhook, last_error_message: null, pending_update_count: 0 },
+    });
+    await botRequest(bot, 'deleteWebhook', {}, { expect: { ok: 'boolean', result: 'boolean' } });
+    const directory = await request('GET', '/bots', { token: peer });
+    assert.ok(directory.some(row => row.id === bot.id));
+    await request('GET', '/admin/bots', { token: owner });
+    const { result } = await botRequest(bot, 'getMe', {}, {
+      expect: { ok: 'boolean', result: {
+        id: 'string', display_name: 'string', username: 'string', first_name: 'string', is_bot: 'boolean', description: 'string',
+      } },
+    });
+    assert.equal(result.id, bot.id);
+    assert.deepEqual(await request(verb, '/bot/' + encodeURIComponent(bot.token) + '/getMe/'), {
+      ok: true, result,
+    });
+    const sent = await botRequest(bot, 'sendMessage', { chat_id: peer.accountId, text: 'Bot contract message' });
+    assert.equal(sent.result.text, 'Bot contract message');
+    const { id: conv } = await group(owner, { accountId: bot.id });
+    await sendMessage(owner, conv, { body: 'ordinary group message' });
+    await botRequest(bot, 'getUpdates', { timeout: 0 }, { expect: { ok: 'boolean', result: [] } });
+    const cmd = await sendMessage(owner, conv, { body: '/hello@contract_' + suffix + '_bot' });
+    const updates = await botRequest(bot, 'getUpdates', { timeout: 0 });
+    assert.equal(updates.result.length, 1);
+    assert.equal(updates.result[0].message.message_id, cmd.id);
+    assert.equal(typeof updates.result[0].update_id, 'number');
+    await botRequest(bot, 'getUpdates', { offset: updates.result[0].update_id + 1, timeout: 0 }, {
+      expect: { ok: 'boolean', result: [] },
+    });
+    const invalid = await botRequest(bot, 'setWebhook', { url: 'https://127.0.0.2/contract' }, { status: 400, expect: botError });
+    assert.equal(invalid.error_code, 400);
+    const info = await botRequest(bot, 'getWebhookInfo', {});
+    assert.equal(info.result.url, '');
+    await botRequest(bot, 'deleteWebhook', {}, { expect: { ok: 'boolean', result: 'boolean' } });
+    const path = '/admin/bots/' + bot.id;
+    await request('PATCH', path, { token: owner, body: { enabled: false }, expect: ok });
+    await botRequest(bot, 'getMe', {}, { status: 401, expect: botError });
+    await request('PATCH', path, { token: owner, body: { enabled: true }, expect: ok });
+    await request('POST', path + '/token', { token: owner, expect: { token: 'string' } });
+    await botRequest(bot, 'getMe', {}, { status: 401, expect: botError });
+    await request('DELETE', path, { token: owner, expect: ok });
   });
-  assert.equal(result.id, bot.id);
-  const sent = await botRequest(bot, 'sendMessage', { chat_id: peer.accountId, text: 'Bot contract message' });
-  assert.equal(sent.result.text, 'Bot contract message');
-  const { id: conv } = await group(owner, { accountId: bot.id });
-  await sendMessage(owner, conv, { body: 'ordinary group message' });
-  await botRequest(bot, 'getUpdates', { timeout: 0 }, { expect: { ok: 'boolean', result: [] } });
-  const cmd = await sendMessage(owner, conv, { body: '/hello@contract_bot' });
-  const updates = await botRequest(bot, 'getUpdates', { timeout: 0 });
-  assert.equal(updates.result.length, 1);
-  assert.equal(updates.result[0].message.message_id, cmd.id);
-  assert.equal(typeof updates.result[0].update_id, 'number');
-  await botRequest(bot, 'getUpdates', { offset: updates.result[0].update_id + 1, timeout: 0 }, {
-    expect: { ok: 'boolean', result: [] },
-  });
-  const invalid = await botRequest(bot, 'setWebhook', { url: 'https://127.0.0.1/contract' }, { status: 400, expect: botError });
-  assert.equal(invalid.error_code, 400);
-  const info = await botRequest(bot, 'getWebhookInfo', {});
-  assert.equal(info.result.url, '');
-  await botRequest(bot, 'deleteWebhook', {}, { expect: { ok: 'boolean', result: 'boolean' } });
-  const path = '/admin/bots/' + bot.id;
-  await request('PATCH', path, { token: owner, body: { enabled: false }, expect: ok });
-  await botRequest(bot, 'getMe', {}, { status: 401, expect: botError });
-  await request('PATCH', path, { token: owner, body: { enabled: true }, expect: ok });
-  await request('POST', path + '/token', { token: owner, expect: { token: 'string' } });
-  await botRequest(bot, 'getMe', {}, { status: 401, expect: botError });
-  await request('DELETE', path, { token: owner, expect: ok });
-});
 
-test('bot commands, callbacks, edits, media and chat metadata through HTTP and WS', async t => {
-  const bot = await createBot('interactive_contract_bot');
-  await request('POST', '/admin/bots/' + bot.id + '/avatar', {
-    token: owner, body: upload(png, 'bot.png', 'image/png'), expect: ok,
-  });
-  const who = { accountId: bot.id };
-  const { id: conv } = await group(owner, peer, who);
-  const chat_id = conv;
-  const commands = [{ command: 'hello', description: 'Say hello' }];
-  await botRequest(bot, 'setMyCommands', { commands });
-  assert.deepEqual((await botRequest(bot, 'getMyCommands', {})).result, commands);
-  assert.deepEqual(await request('GET', '/conversations/' + conv + '/bot-commands', { token: peer }), [
-    { account_id: bot.id, username: 'interactive_contract_bot', commands },
-  ]);
-  assert.equal((await botRequest(bot, 'getChat', { chat_id })).result.type, 'group');
-  assert.equal((await botRequest(bot, 'getChatMember', { chat_id, user_id: owner.accountId })).result.status, 'administrator');
-  const ws = await socket(t, peer);
-  await botRequest(bot, 'sendChatAction', { chat_id, action: 'typing' });
-  assert.deepEqual(await ws.next(event => event.type === 'chat-typing'), { type: 'chat-typing', conv, userId: bot.id });
+  test(verb + ' bot commands, callbacks, edits, media and chat metadata through HTTP and WS', async t => {
+    const bot = await createBot('interactive_contract_' + suffix + '_bot');
+    await request('POST', '/admin/bots/' + bot.id + '/avatar', {
+      token: owner, body: upload(png, 'bot.png', 'image/png'), expect: ok,
+    });
+    const who = { accountId: bot.id };
+    const { id: conv } = await group(owner, peer, who);
+    const chat_id = conv;
+    const commands = [{ command: 'hello', description: 'Say hello' }];
+    await botRequest(bot, 'setMyCommands', { commands });
+    assert.deepEqual((await botRequest(bot, 'getMyCommands', {})).result, commands);
+    assert.deepEqual(await request('GET', '/conversations/' + conv + '/bot-commands', { token: peer }), [
+      { account_id: bot.id, username: 'interactive_contract_' + suffix + '_bot', commands },
+    ]);
+    assert.deepEqual(await botRequest(bot, 'getChat', { chat_id }), {
+      ok: true, result: { id: conv, type: 'group', title: 'Contract group' },
+    });
+    assert.equal((await botRequest(bot, 'getChatMember', { chat_id, user_id: owner.accountId })).result.status, 'administrator');
+    const ws = await socket(t, peer);
+    const otherMember = await socket(t, owner);
+    const stranger = await socket(t, outsider);
+    assert.deepEqual(await botRequest(bot, 'sendChatAction', { chat_id, action: 'typing' }), {
+      ok: true, result: true,
+    });
+    assert.deepEqual(await ws.next(event => event.type === 'chat-typing'), { type: 'chat-typing', conv, userId: bot.id });
 
-  const reply_markup = { inline_keyboard: [[{ text: 'Confirm', callback_data: 'confirm' }]] };
-  const { result: { message_id } } = await botRequest(bot, 'sendMessage', { chat_id, text: 'Please confirm', reply_markup });
-  const { id } = await request('POST', '/messages/' + message_id + '/callback', {
-    token: peer, body: { data: 'confirm' }, expect: { id: 'string' },
-  });
-  const updates = await botRequest(bot, 'getUpdates', { timeout: 0 });
-  assert.ok(updates.result.some(item => item.callback_query?.id === id));
-  await botRequest(bot, 'answerCallbackQuery', { callback_query_id: id, text: 'Confirmed', show_alert: true });
-  assert.deepEqual(await ws.next(event => event.type === 'bot-answer'), { type: 'bot-answer', conv, id });
-  assert.deepEqual(await request('GET', '/bot-answers/' + id, { token: peer }), { text: 'Confirmed', alert: true });
-  const edited = await botRequest(bot, 'editMessageText', { chat_id, message_id, text: 'Now edited' });
-  assert.equal(edited.result.text, 'Now edited');
-  await botRequest(bot, 'editMessageReplyMarkup', { chat_id, message_id, reply_markup: null });
-  await botRequest(bot, 'deleteMessage', { chat_id, message_id }, { expect: { ok: 'boolean', result: 'boolean' } });
+    const reply_markup = { inline_keyboard: [[{ text: 'Confirm', callback_data: 'confirm' }]] };
+    const { result: { message_id } } = await botRequest(bot, 'sendMessage', { chat_id, text: 'Please confirm', reply_markup });
+    const { id } = await request('POST', '/messages/' + message_id + '/callback', {
+      token: peer, body: { data: 'confirm' }, expect: { id: 'string' },
+    });
+    const updates = await botRequest(bot, 'getUpdates', { timeout: 0 });
+    assert.ok(updates.result.some(item => item.callback_query?.id === id));
+    assert.deepEqual(await botRequest(bot, 'answerCallbackQuery', {
+      callback_query_id: id, text: 'Confirmed', show_alert: true,
+    }), { ok: true, result: true });
+    assert.deepEqual(await ws.next(event => event.type === 'bot-answer'), { type: 'bot-answer', conv, id });
+    assert.deepEqual(await request('GET', '/bot-answers/' + id, { token: peer }), { text: 'Confirmed', alert: true });
+    await request('GET', '/bot-answers/' + id, { token: owner, status: 404, code: 'CHAT_NOT_FOUND' });
+    await delay(200);
+    assert.ok(otherMember.events.every(event => event.type !== 'bot-answer'));
+    assert.ok(stranger.events.every(event => event.conv !== conv));
+    const edited = await botRequest(bot, 'editMessageText', { chat_id, message_id, text: 'Now edited' });
+    assert.equal(edited.result.text, 'Now edited');
+    await botRequest(bot, 'editMessageReplyMarkup', { chat_id, message_id, reply_markup: '' });
+    await botRequest(bot, 'deleteMessage', { chat_id, message_id }, { expect: { ok: 'boolean', result: 'boolean' } });
 
-  for (const [method, field] of [['sendPhoto', 'photo'], ['sendDocument', 'document']]) {
-    const form = new FormData();
-    form.append('chat_id', conv);
-    form.append(field, new Blob([png], { type: 'image/png' }), 'contract.png');
-    const { result } = await botRequest(bot, method, form);
-    const file = field === 'photo' ? result.photo[0] : result.document;
-    assert.equal(file.file_size, png.length);
+    for (const [method, field] of [['sendPhoto', 'photo'], ['sendDocument', 'document']]) {
+      const form = new FormData();
+      form.append('chat_id', conv);
+      form.append(field, new Blob([png], { type: 'image/png' }), 'contract.png');
+      const { result } = await botRequest(bot, method, form);
+      const file = field === 'photo' ? result.photo[0] : result.document;
+      assert.equal(file.file_size, png.length);
+    }
+    // Stickers require a user-created active pack. R3 owns the successful pack/upload lifecycle.
+    await botRequest(bot, 'sendSticker', { chat_id, sticker_id: 'missing-fixture' }, { status: 400, expect: botError });
+  });
+
+  test(verb + ' erp-prefixed methods require trusted_erp and bot send flood returns 429', async () => {
+    const regular = await createBot('regular_contract_' + suffix + '_bot');
+    const trusted = await createBot('trusted_contract_' + suffix + '_bot', { trusted_erp: true });
+    await botRequest(regular, 'erpSyncDepartments', { departments: [] }, { status: 403, expect: botError });
+    await botRequest(trusted, 'erpSyncDepartments', { departments: [] }, {
+      expect: { ok: 'boolean', result: 'boolean' },
+    });
+    const sub = randomUUID();
+    const recipient = await admin({ sub, is_admin: false });
+    const erpBody = { erp_user_id: sub, status: 'active', name: 'Synced recipient' };
+    await botRequest(regular, 'erpSyncUser', erpBody, { status: 403, expect: botError });
+    await botRequest(trusted, 'erpSyncUser', erpBody, { expect: { ok: 'boolean', result: 'boolean' } });
+    assert.equal((await request('GET', '/me', { token: recipient })).display_name, erpBody.name);
+    await botRequest(regular, 'erpSendToUser', { erp_user_id: sub, text: 'Denied' }, { status: 403, expect: botError });
+    const erpSent = await botRequest(trusted, 'erpSendToUser', { erp_user_id: sub, text: 'ERP message' });
+    assert.equal(erpSent.result.text, 'ERP message');
+    await botRequest(regular, 'sendMessage', { chat_id: peer.accountId, text: 'first direct message' });
+    const limited = await botRequest(regular, 'sendMessage', { chat_id: peer.accountId, text: 'second direct message' }, {
+      status: 429, expect: { ...botError, parameters: { retry_after: 'number' } },
+    });
+    assert.equal(limited.error_code, 429);
+  });
+
+}
+
+test('GET and POST Bot API sendSticker deliver an active sticker to a group', async t => {
+  const { id: pack } = await request('POST', '/admin/sticker-packs', {
+    token: owner, body: { title: 'Bot API sticker fixture' }, expect: { id: 'string' },
+  });
+  const path = '/admin/sticker-packs/' + pack;
+  t.after(() => request('DELETE', path, { token: owner, expect: { id: 'string' } }));
+  const form = upload(png, 'bot-sticker.png', 'image/png');
+  form.append('emoji', '👍');
+  const { id: sticker } = await request('POST', path + '/stickers', {
+    token: owner, body: form, expect: { id: 'string' },
+  });
+
+  for (const verb of ['GET', 'POST']) {
+    const bot = await createBot('sticker_contract_' + verb.toLowerCase() + '_bot');
+    const { id: conv } = await group(owner, { accountId: bot.id });
+    const { ok: sent, result } = await botClient(verb)(bot, 'sendSticker', { chat_id: conv, sticker_id: sticker });
+    assert.equal(sent, true);
+    assert.deepEqual(result.chat, { id: conv, type: 'group', title: 'Contract group' });
+    assert.equal(result.sticker.id, sticker);
+    const { messages } = await request('GET', '/conversations/' + conv + '/messages', { token: owner });
+    assert.equal(messages[0].id, result.message_id);
+    assert.equal(messages[0].kind, 'sticker');
+    assert.equal(messages[0].sticker_id, sticker);
   }
-  // Stickers require a user-created active pack. R3 owns the successful pack/upload lifecycle.
-  await botRequest(bot, 'sendSticker', { chat_id, sticker_id: 'missing-fixture' }, { status: 400, expect: botError });
-});
-
-test('erp-prefixed methods require trusted_erp and bot send flood returns 429', async () => {
-  const regular = await createBot('regular_contract_bot');
-  const trusted = await createBot('trusted_contract_bot', { trusted_erp: true });
-  await botRequest(regular, 'erpSyncDepartments', { departments: [] }, { status: 403, expect: botError });
-  await botRequest(trusted, 'erpSyncDepartments', { departments: [] }, {
-    expect: { ok: 'boolean', result: 'boolean' },
-  });
-  const sub = randomUUID();
-  const recipient = await admin({ sub, is_admin: false });
-  const erpBody = { erp_user_id: sub, status: 'active', name: 'Synced recipient' };
-  await botRequest(regular, 'erpSyncUser', erpBody, { status: 403, expect: botError });
-  await botRequest(trusted, 'erpSyncUser', erpBody, { expect: { ok: 'boolean', result: 'boolean' } });
-  assert.equal((await request('GET', '/me', { token: recipient })).display_name, erpBody.name);
-  await botRequest(regular, 'erpSendToUser', { erp_user_id: sub, text: 'Denied' }, { status: 403, expect: botError });
-  const erpSent = await botRequest(trusted, 'erpSendToUser', { erp_user_id: sub, text: 'ERP message' });
-  assert.equal(erpSent.result.text, 'ERP message');
-  await botRequest(regular, 'sendMessage', { chat_id: peer.accountId, text: 'first direct message' });
-  const limited = await botRequest(regular, 'sendMessage', { chat_id: peer.accountId, text: 'second direct message' }, {
-    status: 429, expect: { ...botError, parameters: { retry_after: 'number' } },
-  });
-  assert.equal(limited.error_code, 429);
 });
 
 test('Web Push VAPID configuration and subscription registration tied to a session', async () => {
@@ -204,3 +303,19 @@ test('unanswered calls expire after 45 seconds', { timeout: 55_000 }, async t =>
   const { calls } = await request('GET', '/calls?conversationId=' + conv, { token: peer });
   assert.equal(calls[0].status, 'missed');
 });
+
+const botMethods = [
+  'getMe', 'getUpdates', 'sendMessage', 'sendPhoto', 'sendDocument', 'sendSticker',
+  'editMessageText', 'editMessageReplyMarkup', 'deleteMessage', 'getChat', 'getChatMember',
+  'getMyCommands', 'setMyCommands', 'sendChatAction', 'answerCallbackQuery',
+  'setWebhook', 'deleteWebhook', 'getWebhookInfo', 'erpSyncUser', 'erpSyncDepartments', 'erpSendToUser',
+];
+for (const verb of ['GET', 'POST']) {
+  for (const method of botMethods) {
+    test(verb + ' Bot API ' + method + ' rejects invalid credentials', async () => {
+      assert.deepEqual(await request(verb, '/botinvalid-token/' + method, {
+        status: 401, expect: botError,
+      }), { ok: false, error_code: 401, description: 'Unauthorized' });
+    });
+  }
+}

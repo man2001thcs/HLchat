@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 
@@ -30,22 +31,46 @@ export async function request(method, path, { token, body, status = 200, code, e
     headers['content-type'] = 'application/json';
     body = JSON.stringify(body);
   }
-  const res = await fetch(url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  const res = method === 'GET' && body instanceof FormData
+    ? await getMultipart(url, headers, body)
+    : await fetch(url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000) });
   if (contentType) {
     assert.equal(res.status, status);
     assert.ok(res.headers.get('content-type')?.startsWith(contentType));
     await res.arrayBuffer();
     return;
   }
+  const label = method + ' ' + url.pathname.replace(/\/bot\/?[^/]+\//, '/bot<TOKEN>/');
+  assert.equal(res.status, status, label);
   const result = binary && res.ok ? Buffer.from(await res.arrayBuffer()) : await res.json();
-  const label = method + ' ' + url.pathname.replace(/\/bot[^/]+\//, '/bot<TOKEN>/');
-  assert.equal(res.status, status, label + (result?.code ? ' returned ' + result.code : ''));
   if (code) {
     assert.equal(result.code, code, label);
     if (expect === undefined) assert.deepEqual(shape(result), { code: 'string' }, label);
   }
   if (expect !== undefined) assert.deepEqual(shape(result), expect, label);
   return result;
+}
+
+// Fetch disallows GET bodies. Express registers the same multipart handler for both Bot API verbs.
+async function getMultipart(url, headers, form) {
+  const multipart = new Response(form);
+  const bytes = Buffer.from(await multipart.arrayBuffer());
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, {
+      method: 'GET', signal: AbortSignal.timeout(10_000),
+      headers: { ...headers, 'content-type': multipart.headers.get('content-type'), 'content-length': bytes.length },
+    }, async res => {
+      try {
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers: res.headers }));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.on('error', reject);
+    req.end(bytes);
+  });
 }
 
 export async function erp(claims = {}, badSignature = false) {
@@ -89,7 +114,7 @@ export const upload = (bytes, name, type) => {
 };
 export const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64');
 
-export async function socket(t, token, { rejected = false } = {}) {
+export async function socket(t, token, { rejected = false, device } = {}) {
   const ws = new WebSocket(base.replace(/^http/, 'ws') + '/chat-api/ws', { handshakeTimeout: 5000 });
   t.after(() => ws.terminate());
   const events = [];
@@ -108,7 +133,7 @@ export async function socket(t, token, { rejected = false } = {}) {
     }
     assert.fail('Expected WebSocket frame was not received');
   };
-  send({ token: token.accessToken ?? token });
+  send({ token: token.accessToken ?? token, device });
   if (rejected) {
     const [code] = await Promise.race([closed, delay(5500, [], { ref: false })]);
     assert.equal(code, 4001);

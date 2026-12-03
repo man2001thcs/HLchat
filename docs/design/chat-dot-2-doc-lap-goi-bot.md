@@ -61,6 +61,16 @@ chia sẻ màn hình, mã hóa đầu-cuối tin nhắn, bot inline mode / payme
 - Bảng `chat_accounts` (CSDL chat): `id`, `phone` (E.164, UNIQUE, có thể null với tài khoản chỉ ERP), `phone_verified_at`, `display_name`,
   `avatar_key`, `password_hash` (argon2/scrypt như ERP, null nếu chỉ đăng nhập ERP), `erp_user_id` (UNIQUE, null nếu tài khoản chỉ chat),
   `department` (chữ, đồng bộ từ ERP), `status` (`active` / `locked`), `is_bot`, `created_at`, `last_seen_at`.
+- **Quy tắc 1 tài khoản ERP = 1 tài khoản HLchat (W49-03-chat-1-1, 03/12)**:
+  - Mỗi tài khoản ERP có đúng 1 tài khoản chat (`chat_accounts.erp_user_id` UNIQUE), **tạo sẵn ngay khi tạo tài khoản ERP** – không chờ người đó mở chat:
+    trigger `users` INSERT → outbox `erpSyncUser` → Bot API HLchat `erpSyncUser` **tạo** tài khoản (không mật khẩu, không SĐT, chỉ đăng nhập qua ERP)
+    nếu chưa có và trạng thái `active`; đã có thì cập nhật tên / phòng ban / khóa như cũ. Tài khoản ERP bị xóa / khóa → tài khoản chat bị khóa (không xóa, giữ lịch sử tin).
+  - Tài khoản đang có: ERP chạy **1 lần** đợt đồng bộ (`chat_bridge_backfill` đánh dấu đã chạy) – xếp `erpSyncUser` cho mọi tài khoản ERP;
+    chỉ chạy khi cầu chat bật. Trên DB thật: hỏi chủ hệ thống trước khi bật.
+  - **Mở chat trong ERP không đăng nhập lại**: iframe đăng nhập ngầm OAuth (`prompt=none`). Client `npc-chat` là **ứng dụng nội bộ tin cậy**
+    (`first_party`) → ERP **không hiện màn đồng ý**, tự ghi `oauth_consents` lần đầu; client OAuth khác vẫn cần đồng ý.
+    Đăng xuất ERP → `npc-erp:logout` → chat đăng xuất; đổi người dùng ERP → phiên chat cũ bị xóa (như hiện tại).
+  - Tài khoản chỉ chat (SĐT, không ERP) vẫn giữ như dưới.
 - **Đăng nhập bằng SĐT**: SĐT + mật khẩu. Tạo tài khoản chỉ chat: Admin chat tạo (nhập SĐT, tên) → hệ thống cấp **mã kích hoạt 8 ký tự, hạn 24 giờ**
   (Admin gửi cho người dùng qua kênh khác) → người dùng nhập SĐT + mã + đặt mật khẩu. Quên mật khẩu: Admin cấp lại mã.
   **OTP SMS**: khung code có sẵn (`SmsProvider` – mặc định tắt); bật khi công ty có nhà cung cấp SMS (chi phí theo tin) → tự đăng ký / quên mật khẩu bằng OTP.

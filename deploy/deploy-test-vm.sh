@@ -88,15 +88,16 @@ remote "cd $remote_dir && grep -Eq '^[[:space:]]*chat-web-image[[:space:]]*\)' $
   || die "ERP trên VM chưa hỗ trợ chat-web-image. Cập nhật deploy-images.sh và compose ERP trước khi deploy HLchat."
 
 for image in "$server_image" "$web_image"; do
-  local_id=$(docker image inspect -f '{{.Id}}' "$image")
+  # Image Id khác nhau giữa kho containerd (máy build) và kho cổ điển (VM) → so danh sách lớp RootFS.
+  local_id=$(docker image inspect -f '{{json .RootFS.Layers}}' "$image")
   remote_image=$(quote "$image")
-  if [[ $(remote "docker image inspect -f '{{.Id}}' $remote_image 2>/dev/null" || true) == "$local_id" ]]; then
+  if [[ $(remote "docker image inspect -f '{{json .RootFS.Layers}}' $remote_image 2>/dev/null" || true) == "$local_id" ]]; then
     printf 'VM đã có đúng image %s.\n' "$image"
     continue
   fi
   printf 'Đang chép %s sang VM.\n' "$image"
   docker save "$image" | gzip -1 | remote "bash -o pipefail -c 'gunzip | docker load'" >/dev/null
-  [[ $(remote "docker image inspect -f '{{.Id}}' $remote_image") == "$local_id" ]] \
+  [[ $(remote "docker image inspect -f '{{json .RootFS.Layers}}' $remote_image") == "$local_id" ]] \
     || die "Image trên VM không khớp sau khi chép: $image"
 done
 

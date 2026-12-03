@@ -14,7 +14,8 @@ SELECT c.id,c.kind,c.title,c.department_key,c.created_by,c.created_at,
       AND m.recalled_at IS NULL AND $1=ANY(m.mentions) AND NOT EXISTS(
         SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$1 AND h.message_id=m.id)) AS mention_count,
     me.last_read_seq::text AS last_read_seq,(c.max_seq-me.last_read_seq)::text AS unread_count,
-    (SELECT a.id FROM chat_attachments a WHERE a.s3_key=c.avatar_key AND a.revoked_at IS NULL) AS avatar_attachment_id,
+    (SELECT a.id FROM chat_attachments a WHERE a.s3_key=c.avatar_key AND a.conversation_id=c.id
+      AND a.message_id IS NULL AND a.revoked_at IS NULL) AS avatar_attachment_id,
     peers.member_count,peers.call_member_count,peers.members,peers.read_count,
     CASE WHEN c.kind='direct' AND peers.member_count=2 THEN peers.callable_phone END AS callable_phone
     FROM chat_members me JOIN chat_conversations c ON c.id=me.conversation_id

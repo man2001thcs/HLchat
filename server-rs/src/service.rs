@@ -288,17 +288,16 @@ pub async fn update(app: &State, user: &str, conv: &str, input: &Value) -> Resul
         Some(value) => write_pin(&mut tx, user, conv, text(value, 200, false)?, true).await?,
     }
     if let Some(avatar) = avatar.filter(|_| avatar != old) {
-        let valid: Option<String> = sqlx::query_scalar("SELECT id FROM chat_attachments WHERE conversation_id=$1 AND s3_key=$2 AND uploaded_by=$3
-            AND uploaded_at>now()-interval '1 hour' AND message_id IS NULL AND revoked_at IS NULL
+        let mime: String = sqlx::query_scalar("SELECT mime_type FROM chat_attachments WHERE conversation_id=$1 AND s3_key=$2 AND uploaded_by=$3
+            AND uploaded_at>clock_timestamp()-interval '1 hour' AND message_id IS NULL AND revoked_at IS NULL
             AND mime_type IN ('image/png','image/jpeg','image/webp','image/gif','image/avif') FOR UPDATE")
-            .bind(conv).bind(avatar).bind(user).fetch_optional(&mut *tx).await?;
-        if valid.is_none() {
-            return Err(INVALID);
-        }
+            .bind(conv).bind(avatar).bind(user).fetch_optional(&mut *tx).await?.ok_or(INVALID)?;
+        files::validate_group_avatar(&app.storage, avatar, &mime).await?;
     }
     if let Some(old) = old.filter(|_| avatar != old) {
-        sqlx::query("UPDATE chat_attachments SET revoked_at=now() WHERE s3_key=$1")
+        sqlx::query("UPDATE chat_attachments SET revoked_at=now() WHERE s3_key=$1 AND conversation_id=$2 AND message_id IS NULL")
             .bind(old)
+            .bind(conv)
             .execute(&mut *tx)
             .await?;
     }
@@ -311,8 +310,9 @@ pub async fn update(app: &State, user: &str, conv: &str, input: &Value) -> Resul
     .fetch_one(&mut *tx)
     .await?;
     result["avatar_attachment_id"] = json!(
-        sqlx::query_scalar::<_, String>("SELECT id FROM chat_attachments WHERE s3_key=$1")
+        sqlx::query_scalar::<_, String>("SELECT id FROM chat_attachments WHERE s3_key=$1 AND conversation_id=$2 AND message_id IS NULL AND revoked_at IS NULL")
             .bind(avatar)
+            .bind(conv)
             .fetch_optional(&mut *tx)
             .await?
     );

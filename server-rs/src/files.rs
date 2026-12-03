@@ -378,6 +378,42 @@ pub fn animation_type(head: &[u8]) -> Option<(&'static str, &'static str)> {
         None
     }
 }
+
+pub async fn validate_group_avatar(storage: &Storage, key: &str, mime: &str) -> Result<()> {
+    let reader = storage
+        .open(key, Some((0, 511)))
+        .await
+        .map_err(|error| if error.1 == 404 { INVALID } else { error })?;
+    let mut head = Vec::with_capacity(512);
+    reader.take(512).read_to_end(&mut head).await?;
+    let valid = match mime {
+        "image/png" => head.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") && head.len() >= 33,
+        "image/jpeg" => head.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => {
+            head.starts_with(b"RIFF")
+                && matches!(
+                    head.get(8..16),
+                    Some(b"WEBPVP8 " | b"WEBPVP8L" | b"WEBPVP8X")
+                )
+        }
+        "image/gif" => animation_type(&head) == Some(("image/gif", ".gif")),
+        "image/avif" => {
+            head.get(4..8) == Some(b"ftyp") && head.len() >= 16 && {
+                let box_size =
+                    u32::from_be_bytes(head[..4].try_into().map_err(|_| INVALID)?) as usize;
+                let is_avif = |brand: &[u8]| matches!(brand, b"avif" | b"avis");
+                box_size >= 16
+                    && (is_avif(&head[8..12])
+                        || head[16..box_size.min(head.len())]
+                            .chunks_exact(4)
+                            .any(is_avif))
+            }
+        }
+        _ => false,
+    };
+    valid.then_some(()).ok_or(INVALID)
+}
+
 pub async fn store_upload(
     app: &State,
     user: &str,
@@ -663,7 +699,8 @@ async fn attachment(app: &State, id: &str, user: &str) -> Result {
             .await?
             .ok_or(MISSING)?;
     db::member(&mut tx, &conv, user, true).await?;
-    let file = sqlx::query_scalar("SELECT to_jsonb(a) FROM chat_attachments a JOIN chat_conversations c ON c.id=a.conversation_id
+    let file = sqlx::query_scalar("SELECT to_jsonb(a) || jsonb_build_object('group_avatar', a.message_id IS NULL AND c.avatar_key=a.s3_key)
+        FROM chat_attachments a JOIN chat_conversations c ON c.id=a.conversation_id
         WHERE a.id=$1 AND a.revoked_at IS NULL AND (a.message_id IS NOT NULL OR c.avatar_key=a.s3_key)
         AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$2 AND h.message_id=a.message_id)")
         .bind(id).bind(user).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
@@ -869,10 +906,11 @@ pub async fn download(
     let image = matches!(
         mime,
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif"
-    ) && matches!(
-        extension.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
-    );
+    ) && (file["group_avatar"] == true
+        || matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+        ));
     let mut bytes = None;
     if media && let Some(value) = headers.get(header::RANGE) {
         bytes = value.to_str().ok().and_then(|value| range(value, size));
@@ -970,22 +1008,6 @@ pub async fn delete_revoked(app: &State, message: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn signed_link_uses_node_payload() {
-        let output = std::process::Command::new("node").args(["-e",
-            "process.stdout.write(require('node:crypto').createHmac('sha256','fixture').update(JSON.stringify(['chat-file','file','user','1710000000'])).digest('base64url'))"])
-            .output().unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            signature("fixture", "file", "user", "1710000000").as_bytes(),
-            output.stdout
-        );
-    }
-}
-
 async fn sweep_temporary(app: &State) -> Result<()> {
     let mut entries = fs::read_dir(&app.config.temporary).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -1048,4 +1070,59 @@ pub fn start_maintenance(app: &State) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[tokio::test]
+    async fn group_avatar_checks_image_header() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = Storage {
+            root: directory.path().to_owned(),
+            #[cfg(feature = "s3")]
+            proxy_downloads: false,
+            #[cfg(feature = "s3")]
+            s3: None,
+        };
+        let png = STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+            .unwrap();
+        fs::write(directory.path().join("avatar"), png)
+            .await
+            .unwrap();
+        fs::write(directory.path().join("text.png"), b"not an image")
+            .await
+            .unwrap();
+
+        assert!(
+            validate_group_avatar(&storage, "avatar", "image/png")
+                .await
+                .is_ok()
+        );
+        for (key, mime) in [
+            ("avatar", "image/jpeg"),
+            ("text.png", "image/png"),
+            ("missing.png", "image/png"),
+        ] {
+            let error = validate_group_avatar(&storage, key, mime)
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, INVALID.0);
+        }
+    }
+
+    #[test]
+    fn signed_link_uses_node_payload() {
+        let output = std::process::Command::new("node").args(["-e",
+            "process.stdout.write(require('node:crypto').createHmac('sha256','fixture').update(JSON.stringify(['chat-file','file','user','1710000000'])).digest('base64url'))"])
+            .output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            signature("fixture", "file", "user", "1710000000").as_bytes(),
+            output.stdout
+        );
+    }
 }

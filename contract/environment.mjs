@@ -199,6 +199,7 @@ export async function withServer(task, { schemaOnly = false } = {}) {
       },
       testEnv: {
         CONTRACT_BASE_URL: base, CONTRACT_ERP_FIXTURE_URL: mock.issuer,
+        CONTRACT_TEST_DATABASE_URL: url.href,
         CONTRACT_TURN_SECRET: turnSecret, CONTRACT_JWT_SECRET: jwtSecret,
         CONTRACT_VAPID_PUBLIC_KEY: serverEnv.VAPID_PUBLIC_KEY,
       },

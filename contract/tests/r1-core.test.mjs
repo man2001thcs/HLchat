@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { before, test } from 'node:test';
+import pg from 'pg';
 import { group, member, ok, password, phone, png, request, sendMessage, sessionShape, shape, socket, upload } from '../helpers.mjs';
 
 const fixture = JSON.parse(process.env.CONTRACT_R1_FIXTURE);
@@ -284,4 +285,137 @@ test('directory, settings and base conversation preferences', async () => {
     expect: { archived: 'boolean', pinned: 'boolean', marked_unread: 'boolean', draft: 'string', muted_until: null },
   });
   assert.equal(state.pinned, true);
+});
+
+// Two valid 1×1 RGB PNGs with different pixels.
+const red = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+const blue = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC', 'base64');
+const mime = 'image/png';
+const listConversations = async token => (await request('GET', '/conversations', { token })).conversations;
+const uploadFile = async (path, token, bytes = red, name = 'avatar.png', type = mime) =>
+  (await request('POST', path + '/attachments', { token, body: upload(bytes, name, type) })).key;
+
+async function verifyState(people, id, avatarId, title) {
+  for (const token of people) {
+    const row = (await listConversations(token)).find(row => row.id === id);
+    assert.equal(row.avatar_attachment_id, avatarId);
+    assert.equal(row.title, title);
+    assert.equal(row.last_message, null);
+    assert.equal(row.max_seq, '0');
+    assert.deepEqual(await request('GET', '/conversations/' + id + '/messages', { token }), { messages: [] });
+  }
+}
+
+async function verifyDownload(token, id, bytes) {
+  const { link, mime_type } = await request('GET', '/attachments/' + id, { token });
+  assert.equal(mime_type, mime);
+  const response = await fetch(new URL(link, process.env.CONTRACT_BASE_URL), {
+    redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), mime);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  return link;
+}
+
+async function verifyRevoked(id, link) {
+  const error = { status: 404, code: 'CHAT_NOT_FOUND' };
+  await request('GET', '/attachments/' + id, { token: alice, ...error });
+  await request('GET', link, error);
+}
+
+test('group avatar lifecycle, visibility, download and realtime', async t => {
+  const bob = await member(owner, 'Avatar Bob');
+  const people = [owner, alice, bob];
+  const { id, title } = await group(...people);
+  const path = '/conversations/' + id;
+  const sockets = await Promise.all([alice, bob].map(token => socket(t, token)));
+  const changed = () => Promise.all(sockets.map(ws => ws.next(e => e.type === 'chat' && e.conv === id)));
+  const patch = body => request('PATCH', path, { token: owner, body });
+
+  const key = await uploadFile(path, owner);
+  const first = await patch({ avatarKey: key });
+  const firstId = first.avatar_attachment_id;
+  assert.equal(typeof firstId, 'string');
+  assert.equal(first.title, title);
+  await changed();
+  await verifyState(people, id, firstId, title);
+  const oldLink = await verifyDownload(alice, firstId, red);
+  await request('GET', '/attachments/' + firstId, { token: outsider, status: 403, code: 'CHAT_NOT_MEMBER' });
+
+  // Shared files come from message attachments. An avatar cannot be added to that collection.
+  await request('POST', path + '/messages', {
+    token: owner, body: { attachments: [{ key }] }, status: 400, code: 'CHAT_INVALID',
+  });
+
+  const newTitle = 'Renamed with a new avatar';
+  const second = await patch({ avatarKey: await uploadFile(path, owner, blue, 'avatar'), title: newTitle });
+  const secondId = second.avatar_attachment_id;
+  assert.equal(typeof secondId, 'string');
+  assert.notEqual(secondId, firstId);
+  assert.equal(second.title, newTitle);
+  await changed();
+  await verifyState(people, id, secondId, newTitle);
+  const newLink = await verifyDownload(bob, secondId, blue);
+  await verifyRevoked(firstId, oldLink);
+
+  const removed = await patch({ avatarKey: null });
+  assert.equal(removed.avatar_attachment_id, null);
+  assert.equal(removed.title, newTitle);
+  await changed();
+  await verifyState(people, id, null, newTitle);
+  await verifyRevoked(secondId, newLink);
+});
+
+test('group avatar permissions and upload eligibility', async () => {
+  const { id } = await group(owner, alice);
+  const path = '/conversations/' + id;
+  const patch = (target, token, avatarKey, status, code) =>
+    request('PATCH', target, { token, body: { avatarKey }, status, code });
+
+  const key = await uploadFile(path, owner);
+  await patch(path, alice, key, 403, 'CHAT_NOT_MEMBER');
+  await patch(path, outsider, key, 403, 'CHAT_NOT_MEMBER');
+
+  const direct = await request('POST', '/conversations', {
+    token: owner, body: { kind: 'direct', userId: alice.accountId },
+  });
+  const directPath = '/conversations/' + direct.id;
+  await patch(directPath, owner, await uploadFile(directPath, owner), 403, 'CHAT_NOT_MEMBER');
+
+  const department = (await listConversations(owner)).find(row => row.kind === 'department');
+  assert.ok(department);
+  const departmentPath = '/conversations/' + department.id;
+  await patch(departmentPath, owner, await uploadFile(departmentPath, owner),
+    403, 'CHAT_DEPARTMENT_MANAGED');
+
+  const other = await group(owner, alice);
+  const attached = await uploadFile(path, owner);
+  const message = await sendMessage(owner, id, { attachments: [{ key: attached }] });
+  assert.equal(message.attachments.length, 1);
+
+  const expired = await uploadFile(path, owner);
+  const db = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL, connectionTimeoutMillis: 5000 });
+  await db.connect();
+  try {
+    const result = await db.query(
+      "UPDATE chat_attachments SET uploaded_at = now() - interval '61 minutes' WHERE conversation_id = $1 AND s3_key = $2",
+      [id, expired],
+    );
+    assert.equal(result.rowCount, 1);
+  } finally {
+    await db.end();
+  }
+  const text = Buffer.from('plain text');
+  for (const [reason, invalid] of [
+    ['non-image', await uploadFile(path, owner, text, 'proof.txt', 'text/plain')],
+    ['spoofed image MIME', await uploadFile(path, owner, text, 'proof.png')],
+    ['another group', await uploadFile('/conversations/' + other.id, owner)],
+    ['another uploader', await uploadFile(path, alice)],
+    ['attached to a message', attached],
+    ['expired', expired],
+  ]) {
+    await assert.doesNotReject(() => patch(path, owner, invalid, 400, 'CHAT_INVALID'), reason);
+  }
+  assert.equal((await listConversations(alice)).find(row => row.id === id).avatar_attachment_id, null);
 });

@@ -45,6 +45,10 @@
 - Khung bo tròn nổi (nền trắng, viền, bóng nhẹ) chứa: đính kèm · ô nhập tự giãn (tối đa ~6 dòng) · emoji · nút gửi tròn màu nhấn (thay bằng micro khi ô trống).
   Trả lời / sửa tin: thanh trích dẫn phía trên ô có nút ✕. An toàn vùng dưới iPhone (`safe-area-inset-bottom`).
 
+- **Popover neo theo thanh mở nó** (chủ hệ thống 03/12): bảng Biểu cảm / emoji / sticker / GIF, menu đính kèm, menu tin… mở từ thanh nào thì **mép dưới sát mép trên thanh đó**
+  (khoảng cách 8 px), căn trái theo nút bấm (không tràn khỏi khung, tự lật / dịch khi thiếu chỗ), cao tối đa ~60 % khung hội thoại; không trôi lên giữa màn.
+  Điện thoại (< 768 px): mở thành bottom sheet nằm ngay trên ô soạn / bàn phím. Đóng khi bấm ngoài, Esc, hoặc chọn xong (emoji: giữ mở để chọn nhiều).
+
 ### 2.6 Nhúng trong ERP
 - `embed=erp`: không hiện header riêng của HLchat (ERP đã có thanh ✕ lớp phủ); cột trái + khung hội thoại chiếm toàn bộ. Trên điện thoại: 1 cột, chọn hội thoại thì trượt sang khung tin.
 

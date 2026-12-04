@@ -1,5 +1,6 @@
 export type ChatToErp =
-  | { type: 'npc-chat:ready'; v: 1 }
+  | { type: 'npc-chat:ready'; v: 1; closeButton?: boolean }
+  | { type: 'npc-chat:close'; v: 1 }
   | { type: 'npc-chat:unread'; v: 1; count: number }
   | { type: 'npc-chat:open-erp'; v: 1; path: string };
 
@@ -20,7 +21,8 @@ function message(event: MessageEvent, source: Window | null, origin: string) {
 export function readChatMessage(event: MessageEvent, source: Window | null, origin: string): ChatToErp | undefined {
   const data = message(event, source, origin);
   switch (data?.type) {
-    case 'npc-chat:ready': return data;
+    case 'npc-chat:ready': return { type: data.type, v: 1, closeButton: data.closeButton === true };
+    case 'npc-chat:close': return data;
     case 'npc-chat:unread': if (Number.isSafeInteger(data.count) && data.count >= 0) return data; break;
     case 'npc-chat:open-erp': if (isErpPath(data.path)) return data; break;
   }

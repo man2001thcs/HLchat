@@ -144,9 +144,9 @@ async fn finish(tx: &mut PgConnection, call: &Value, status: &str) -> Result<()>
     sqlx::query("UPDATE chat_call_participants SET state='left',left_at=clock_timestamp() WHERE call_id=$1 AND state IN ('invited','joined')")
         .bind(id).execute(&mut *tx).await?;
     sqlx::query("WITH seq AS (UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$2 RETURNING max_seq)
-        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,meta,created_at)
+        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,meta,search,search_v,created_at)
         SELECT c.id,$2,max_seq,'call','',jsonb_build_object('callId',c.id,'media',c.media,'status',c.status,
-            'durationSec',GREATEST(0,floor(extract(epoch FROM c.ended_at-c.answered_at)))),clock_timestamp()
+            'durationSec',GREATEST(0,floor(extract(epoch FROM c.ended_at-c.answered_at)))),chat_search_vector('',NULL),2,clock_timestamp()
         FROM seq,chat_calls c WHERE c.id=$1").bind(id).bind(conv).execute(&mut *tx).await?;
     db::last_message(tx, id).await
 }

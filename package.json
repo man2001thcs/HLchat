@@ -7,11 +7,12 @@
   "workspaces": [
     "web",
     "desktop",
-    "contract"
+    "contract",
+    "bots/office"
   ],
   "scripts": {
-    "test": "npm test -w web && cargo test --manifest-path server-rs/Cargo.toml",
-    "typecheck": "npm run typecheck -w web -w desktop",
+    "test": "npm test -w web -w @hlchat/office-bot && cargo test --manifest-path server-rs/Cargo.toml",
+    "typecheck": "npm run typecheck -w web -w desktop -w @hlchat/office-bot",
     "build": "npm run build -w web",
     "contract:rust": "node contract/run.mjs --target rust",
     "contract": "node contract/run.mjs --target rust"

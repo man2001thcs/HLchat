@@ -4,8 +4,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChatError(pub &'static str, pub u16);
@@ -73,20 +71,7 @@ pub fn parse_seq(s: &str) -> Result<i64> {
     }
     s.parse().map_err(|_| INVALID)
 }
-pub fn normalized(s: &str) -> String {
-    s.nfd()
-        .filter(|c| {
-            !matches!(
-                get_general_category(*c),
-                GeneralCategory::NonspacingMark
-                    | GeneralCategory::SpacingMark
-                    | GeneralCategory::EnclosingMark
-            )
-        })
-        .map(|c| if matches!(c, 'đ' | 'Đ') { 'd' } else { c })
-        .collect::<String>()
-        .to_lowercase()
-}
+
 pub fn format_message(mut row: Value) -> Value {
     if !row["recalled_at"].is_null() {
         row["body"] = json!("Tin nhắn đã bị thu hồi");

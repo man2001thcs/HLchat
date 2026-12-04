@@ -409,3 +409,14 @@ html[data-theme='dark'] .hl-chip-indicator {
     animation: hl-anchored-enter 180ms ease-out;
   }
 }
+
+@keyframes chat-typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-0.2rem); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .chat-typing-dot {
+    animation: chat-typing-bounce 1s ease-in-out infinite;
+  }
+}

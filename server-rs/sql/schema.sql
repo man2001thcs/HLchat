@@ -310,3 +310,30 @@ ALTER TABLE chat_bot_updates ADD COLUMN IF NOT EXISTS answer_text text;
 ALTER TABLE chat_bot_updates ADD COLUMN IF NOT EXISTS answer_alert boolean;
 CREATE INDEX IF NOT EXISTS chat_bot_callback_id_idx ON chat_bot_updates ((payload->'callback_query'->>'id'))
   WHERE answered_at IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION chat_fold(value text) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT translate(lower(normalize(value)),
+    'àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ',
+    'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyydaaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd')
+$$;
+
+CREATE OR REPLACE FUNCTION chat_search_vector(body text, names text) RETURNS tsvector
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT to_tsvector('simple', regexp_replace(chat_fold(coalesce(body, '') || ' ' || coalesce(names, '')), '[^[:alnum:]]+', ' ', 'g'))
+$$;
+
+CREATE OR REPLACE FUNCTION chat_search_files(message text) RETURNS text
+LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT string_agg(file_name, ' ') FROM chat_attachments
+  WHERE message_id = message AND revoked_at IS NULL
+$$;
+
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS search_v smallint NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS chat_messages_search_backfill ON chat_messages(id) WHERE search_v < 2;
+
+CREATE OR REPLACE FUNCTION chat_prefix_query(words text[]) RETURNS tsquery
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT to_tsquery('simple', string_agg(quote_literal(word) || ':*', ' & '))
+  FROM unnest(words) AS word
+$$;

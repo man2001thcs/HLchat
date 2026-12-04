@@ -77,7 +77,7 @@ pub async fn create(app: &State, owner: &str, data: &Value) -> Result {
     if sqlx::query("INSERT INTO chat_bots(account_id,owner_id,username,description,token_hash,can_initiate,trusted_erp)
         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(username) DO NOTHING")
         .bind(&id).bind(owner).bind(username).bind(description).bind(digest).bind(data["can_initiate"]==true).bind(data["trusted_erp"]==true)
-        .execute(&mut *tx).await?.rows_affected()==0 {return Err(INVALID);}
+        .execute(&mut *tx).await?.rows_affected()==0 {return Err(ChatError("CHAT_BOT_USERNAME_TAKEN", 409));}
     tx.commit().await?;
     Ok(json!({"id":id,"token":token}))
 }
@@ -234,6 +234,28 @@ pub async fn enqueue(
         {
             payload["voice"] = json!({"file_id":file["id"],"duration":file["duration"].as_f64().unwrap_or_default().ceil(),"mime_type":file["mime_type"]});
         } else {
+            if let Some(files) = message["attachments"]
+                .as_array()
+                .filter(|files| !files.is_empty())
+            {
+                payload["caption"] = json!(body);
+                let mut photos = Vec::new();
+                for file in files {
+                    let attachment = json!({"file_id":file["id"],"file_unique_id":file["id"],
+                        "file_size":file["file_size"],"file_name":file["file_name"],"mime_type":file["mime_type"]});
+                    if file["mime_type"]
+                        .as_str()
+                        .is_some_and(|mime| mime.starts_with("image/"))
+                    {
+                        photos.push(attachment);
+                    } else if payload.get("document").is_none() {
+                        payload["document"] = attachment;
+                    }
+                }
+                if !photos.is_empty() {
+                    payload["photo"] = json!(photos);
+                }
+            }
             payload["text"] = json!(body);
         }
         sqlx::query("INSERT INTO chat_bot_updates(bot_id,payload) VALUES($1,$2)")

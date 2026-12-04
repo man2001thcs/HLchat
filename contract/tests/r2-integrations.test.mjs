@@ -433,8 +433,64 @@ test('unanswered calls expire after 45 seconds', { timeout: 55_000 }, async t =>
   assert.equal(calls[0].status, 'missed');
 });
 
+test('Bot file updates, signed streaming downloads and upload action are scoped to membership', async t => {
+  const bot = await createBot('office_contract_bot', { privacy_mode: true });
+  const otherBot = await createBot('office_contract_other_bot');
+  const call = botClient('POST');
+  const author = await admin();
+  const { id: conv } = await group(author, peer, { accountId: bot.id }, { accountId: otherBot.id });
+  const { id: privateConv } = await group(author, outsider);
+  const attach = async (chat, bytes, name, type) => (await request('POST', '/conversations/' + chat + '/attachments', {
+    token: author, body: upload(bytes, name, type),
+  })).key;
+  const document = Buffer.from('Office fixture');
+  const file = await attach(conv, document, 'office.txt', 'text/plain');
+  const photo = await attach(conv, png, 'office.png', 'image/png');
+  await sendMessage(author, conv, { body: 'Private to group' });
+  const message = await sendMessage(author, conv, {
+    body: '/tomtat@office_contract_bot', attachments: [{ key: file }, { key: photo }],
+  });
+  const { result: updates } = await call(bot, 'getUpdates', { timeout: 0 });
+  assert.equal(updates.length, 1);
+  const update = updates[0].message;
+  assert.equal(update.caption, '/tomtat@office_contract_bot');
+  assert.deepEqual(update.document, {
+    file_id: message.attachments.find(file => file.file_name === 'office.txt').id, file_unique_id: message.attachments.find(file => file.file_name === 'office.txt').id,
+    file_name: 'office.txt', mime_type: 'text/plain', file_size: document.length,
+  });
+  assert.deepEqual(update.photo, [{
+    file_id: message.attachments.find(file => file.file_name === 'office.png').id, file_unique_id: message.attachments.find(file => file.file_name === 'office.png').id,
+    file_name: 'office.png', mime_type: 'image/png', file_size: png.length,
+  }]);
+
+  const { file_id } = update.document;
+  const { result } = await call(bot, 'getFile', { file_id });
+  assert.deepEqual(result, { file_id, file_size: document.length, file_path: result.file_path });
+  const download = (who, path, status = 200) => request('GET',
+    '/file/bot' + encodeURIComponent(who.token) + '/' + encodeURIComponent(path),
+    { status, ...(status === 200 ? { binary: true } : { expect: botError }) });
+  assert.deepEqual(await download(bot, result.file_path), document);
+  assert.deepEqual(await download(otherBot, result.file_path, 404), {
+    ok: false, error_code: 404, description: 'Not Found',
+  });
+  assert.equal((await download(bot, result.file_path + 'x', 404)).error_code, 404);
+  const expires = String(Math.floor(Date.now() / 1000) - 10);
+  const signature = createHmac('sha256', process.env.CONTRACT_JWT_SECRET)
+    .update(JSON.stringify(['chat-bot-file', file_id, bot.id, expires])).digest('base64url');
+  assert.equal((await download(bot, [file_id, expires, signature].join('.'), 404)).error_code, 404);
+
+  const privateKey = await attach(privateConv, document, 'private.txt', 'text/plain');
+  const hidden = await sendMessage(author, privateConv, { attachments: [{ key: privateKey }] });
+  await call(bot, 'getFile', { file_id: hidden.attachments[0].id }, { status: 404, expect: botError });
+  await call(bot, 'sendChatAction', { chat_id: privateConv, action: 'upload_document' }, { status: 403, expect: botError });
+  await call(bot, 'sendChatAction', { chat_id: conv, action: 'record_audio' }, { status: 400, expect: botError });
+  const ws = await socket(t, peer);
+  assert.deepEqual(await call(bot, 'sendChatAction', { chat_id: conv, action: 'upload_document' }), { ok: true, result: true });
+  assert.deepEqual(await ws.next(event => event.type === 'chat-typing'), { type: 'chat-typing', conv, userId: bot.id });
+});
+
 const botMethods = [
-  'getMe', 'getUpdates', 'sendMessage', 'sendPhoto', 'sendDocument', 'sendSticker',
+  'getMe', 'getUpdates', 'getFile', 'sendMessage', 'sendPhoto', 'sendDocument', 'sendSticker',
   'editMessageText', 'editMessageReplyMarkup', 'deleteMessage', 'getChat', 'getChatMember',
   'getMyCommands', 'setMyCommands', 'sendChatAction', 'answerCallbackQuery',
   'setWebhook', 'deleteWebhook', 'getWebhookInfo', 'erpSyncUser', 'erpSyncDepartments', 'erpSendToUser',

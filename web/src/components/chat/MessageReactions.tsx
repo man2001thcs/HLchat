@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
@@ -71,7 +72,7 @@ export function ReactionChips({ id, values, react }: { id: string; values: ChatR
         : people ? <ul className="space-y-1 text-sm">
           {people.map(person => <li key={person.id} className="rounded-lg bg-slate-50 p-2 [overflow-wrap:anywhere]">{person.name}</li>)}
           {!people.length && <li>{t('chat.expressionEmpty')}</li>}
-        </ul> : <p role="status" className="text-sm">{t('chat.loading')}</p>}
+        </ul> : <LoadingInline />}
     </Modal>}
   </>;
 }

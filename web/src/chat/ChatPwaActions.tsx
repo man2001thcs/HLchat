@@ -24,7 +24,7 @@ export function initChatPwa() {
   if (import.meta.env.PROD) void navigator.serviceWorker?.register(import.meta.env.BASE_URL + 'sw.js', { scope: import.meta.env.BASE_URL }).catch(() => {});
 }
 
-export function ChatPwaActions({ signedIn }: { signedIn: boolean }) {
+export function ChatPwaActions({ signedIn, compact = false }: { signedIn: boolean; compact?: boolean }) {
   const t = useT();
   const { language } = usePreferences();
   const [prompt, setPrompt] = useState(installEvent);
@@ -54,13 +54,15 @@ export function ChatPwaActions({ signedIn }: { signedIn: boolean }) {
     finally { setBusy(false); }
   };
 
-  const headerButton = 'inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-lg px-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-60';
+  const headerButton = compact
+    ? 'inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full hover:bg-slate-100 disabled:opacity-60 sm:min-h-10 sm:min-w-10'
+    : 'inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-lg px-2 text-sm font-semibold hover:bg-white/10 disabled:opacity-60';
   return <div className="flex items-center gap-1">
     {!standalone && (prompt || iosSafari) && <button type="button" className={headerButton} onClick={() => void install()}
-      aria-label={t('chat.install')} title={t('chat.install')}><Download size={18} /><span className="hidden lg:inline">{t('chat.install')}</span></button>}
+      aria-label={t('chat.install')} title={t('chat.install')}><Download size={18} /><span className={compact ? 'sr-only' : 'hidden lg:inline'}>{t('chat.install')}</span></button>}
     {signedIn && !subscribed && (!isIos || standalone) && typeof PushManager !== 'undefined' && typeof Notification !== 'undefined' &&
       'serviceWorker' in navigator && import.meta.env.PROD && Notification.permission !== 'denied' &&
       <button type="button" className={headerButton} disabled={busy} onClick={() => void enablePush()}
-        aria-label={t('chat.enablePush')} title={t('chat.enablePush')}><BellRing size={18} /><span className="hidden lg:inline">{t('chat.enablePush')}</span></button>}
+        aria-label={t('chat.enablePush')} title={t('chat.enablePush')}><BellRing size={18} /><span className={compact ? 'sr-only' : 'hidden lg:inline'}>{t('chat.enablePush')}</span></button>}
   </div>;
 }

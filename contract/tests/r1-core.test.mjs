@@ -3,7 +3,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { before, test } from 'node:test';
 import pg from 'pg';
-import { group, member, ok, password, phone, png, request, sendMessage, sessionShape, shape, socket, upload } from '../helpers.mjs';
+import { admin, group, member, ok, password, phone, png, request, sendMessage, sessionShape, shape, socket, upload } from '../helpers.mjs';
 
 const fixture = JSON.parse(process.env.CONTRACT_R1_FIXTURE);
 let owner, alice, outsider;
@@ -121,6 +121,123 @@ test('message shape, editing, reply, ERP reference, search and recall', async ()
   await request('GET', '/messages/' + text.id, { token: alice });
 });
 
+test('search v2 folds Vietnamese, indexes filenames and applies filters and visibility', async () => {
+  const owner = await admin();
+  const { id: conv } = await group(owner, alice);
+  const send = (token, draft) => sendMessage(token, conv, draft);
+  const search = (params, token = alice, extra = {}) =>
+    request('GET', '/search?' + new URLSearchParams(params), { token, ...extra });
+  const ids = async (params, token) => (await search({ conversationId: conv, ...params }, token)).messages.map(row => row.id);
+  const addFile = async (name, type, bytes) => (await request('POST', `/conversations/${conv}/attachments`, {
+    token: owner, body: upload(bytes, name, type),
+  })).key;
+
+  const text = await send(owner, { body: 'Lệnh san bao NBC-Pacific Đỏ dừng' });
+  const filename = await addFile('Báo cáo tháng 11.txt', 'text/plain', 'fixture');
+  const document = await send(owner, { body: 'Tài liệu', attachments: [{ key: filename }] });
+  const photo = await send(owner, { attachments: [{ key: await addFile('ảnh.png', 'image/png', png) }] });
+  const link = await send(alice, { body: 'https://example.test' });
+  for (const q of ['lenh san', 'LỆNH', 'le\u0323\u0302nh', 'len', 'nbc', 'do dung', "len&san|!(nbc):*'"]) {
+    assert.deepEqual(await ids({ q }), [text.id], q);
+  }
+  for (const q of ['enh', 'len absent']) assert.deepEqual(await ids({ q }), []);
+  assert.deepEqual(await ids({ q: 'bao cao' }), [document.id]);
+  await request('PATCH', '/messages/' + document.id, { token: owner, body: { body: 'Tài liệu đã sửa' } });
+  assert.deepEqual(await ids({ q: 'bao cao sua' }), [document.id]);
+  assert.deepEqual(await ids({ kind: 'image' }), [photo.id]);
+  assert.deepEqual(await ids({ kind: 'link' }), [link.id]);
+  assert.deepEqual(await ids({ kind: 'file' }), [document.id]);
+  assert.deepEqual(await ids({ from: alice.accountId }), [link.id]);
+  assert.deepEqual(await ids({ from: owner.accountId, q: 'n' }), [text.id]);
+
+  // Vietnam midnight is 17:00 UTC on the preceding date.
+  const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query("UPDATE chat_messages SET created_at='2026-10-01 16:59:59+00' WHERE id=$1", [text.id]);
+    await client.query("UPDATE chat_messages SET created_at='2026-10-02 16:59:59.999999+00' WHERE id=$1", [document.id]);
+    await client.query("UPDATE chat_messages SET created_at='2026-10-02 17:00:00+00' WHERE id=$1", [photo.id]);
+  } finally {
+    await client.end();
+  }
+  const date = { since: '2026-10-02', until: '2026-10-02' };
+  assert.deepEqual(await ids(date), [document.id]);
+  assert.deepEqual(await ids({ ...date, from: owner.accountId, kind: 'file' }), [document.id]);
+  assert.deepEqual(await ids({ ...date, from: alice.accountId, kind: 'file' }), []);
+
+  assert.deepEqual(await search({ q: "a&b|!(x):*'\\" }), { messages: [], nextBefore: null });
+  await search({ q: '' }, alice, { status: 400, code: 'SEARCH_EMPTY' });
+  await search({ q: 'a' }, alice, { status: 400, code: 'SEARCH_EMPTY' });
+  for (const filter of [{ kind: 'video' }, { since: '2026-02-30' }, { since: '2026-11-01', until: '2026-10-01' }, { before: 'bad' }, { limit: '0' }]) {
+    await search({ q: 'len', ...filter }, alice, { status: 400, code: 'SEARCH_BAD_FILTER' });
+  }
+
+  assert.deepEqual((await search({ q: 'len' }, outsider)).messages, []);
+  const privateMsg = await send(owner, { body: 'searchvisibility' });
+  await request('POST', `/conversations/${conv}/hide`, { token: alice, body: { messageIds: [privateMsg.id] } });
+  assert.deepEqual(await ids({ q: 'searchvis' }), []);
+  assert.deepEqual(await ids({ q: 'searchvis' }, owner), [privateMsg.id]);
+  await request('DELETE', '/messages/' + privateMsg.id, { token: owner });
+  assert.deepEqual(await ids({ q: 'searchvis' }, owner), []);
+  await request('DELETE', `/conversations/${conv}/members`, { token: owner, body: { userId: alice.accountId } });
+  assert.deepEqual((await search({ q: 'len' })).messages, []);
+  await search({ q: 'len', conversationId: conv }, alice, { status: 403, code: 'CHAT_NOT_MEMBER' });
+});
+
+test('search v2 backfills all 10,000 legacy messages after server restart', async () => {
+  const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    const deadline = Date.now() + 10_000;
+    let current;
+    do {
+      const result = await client.query(
+        'SELECT count(*)::int AS total FROM chat_messages WHERE conversation_id=$1 AND search_v=2',
+        [fixture.backfill],
+      );
+      current = result.rows[0].total;
+      if (current === 10_000) break;
+      await delay(100);
+    } while (Date.now() < deadline);
+    assert.equal(current, 10_000);
+  } finally {
+    await client.end();
+  }
+  const { messages, nextBefore } = await request('GET', '/search?' + new URLSearchParams({
+    q: 'dot kiem', conversationId: fixture.backfill,
+  }), { token: owner });
+  assert.equal(messages.length, 30);
+  assert.ok(messages.every(message => message.body === 'Đợt kiểm thử'));
+  assert.equal(typeof nextBefore, 'string');
+});
+
+test('search v2 cursor returns 75 equal-timestamp results once in descending order', async () => {
+  const { id: conv } = await group(alice, owner);
+  const ids = Array.from({ length: 75 }, randomUUID).sort().reverse();
+  const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(`INSERT INTO chat_messages(id,conversation_id,seq,sender_id,kind,body,search,search_v,created_at)
+      SELECT id,$2,n,$3,'text','Phân trang',chat_search_vector('Phân trang',NULL),2,
+        '2026-10-05 00:00:00.123456+00'::timestamptz
+      FROM unnest($1::text[]) WITH ORDINALITY AS m(id,n)`, [ids, conv, owner.accountId]);
+  } finally {
+    await client.end();
+  }
+  const search = (params = {}) => request('GET', '/search?' + new URLSearchParams({
+    q: 'phan tra', conversationId: conv, ...params,
+  }), { token: alice });
+  const first = await search();
+  assert.equal(typeof first.nextBefore, 'string');
+  const second = await search({ before: first.nextBefore });
+  assert.equal(typeof second.nextBefore, 'string');
+  const third = await search({ before: second.nextBefore });
+  assert.deepEqual([first.messages.length, second.messages.length, third.messages.length], [30, 30, 15]);
+  assert.equal(third.nextBefore, null);
+  assert.deepEqual([...first.messages, ...second.messages, ...third.messages].map(row => row.id), ids);
+  assert.equal((await search({ limit: 100 })).messages.length, 50);
+});
+
 test('WS first-frame authentication and membership fanout for chat, read and typing', async t => {
   const { id: conv } = await group(owner, alice);
   const sender = await socket(t, owner);
@@ -206,6 +323,17 @@ test('multipart attachments, signed download, expiry, membership and avatar', as
   await request('GET', altered.pathname + altered.search, { status: 403, code: 'CHAT_NOT_MEMBER' });
   const avatar = await request('PATCH', '/me', { token: alice, body: upload(png, 'avatar.png', 'image/png') });
   assert.deepEqual(await request('GET', avatar.avatar_url, { binary: true }), png);
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  const gifAvatar = await request('PATCH', '/me', { token: alice, body: upload(gif, 'avatar.gif', 'image/gif') });
+  assert.deepEqual(await request('GET', gifAvatar.avatar_url, { binary: true }), gif);
+  await request('GET', gifAvatar.avatar_url, { contentType: 'image/gif' });
+  for (const bytes of [png, Buffer.concat([gif, Buffer.alloc(2 * 1024 * 1024)])]) {
+    await request('PATCH', '/me', {
+      token: alice, body: upload(bytes, 'avatar.gif', 'image/gif'), status: 400, code: 'CHAT_INVALID',
+    });
+  }
+  assert.deepEqual(await request('GET', gifAvatar.avatar_url, { binary: true }), gif);
+
 });
 
 test('phone login rate limit and JSON body ceiling', async () => {
@@ -234,10 +362,35 @@ test('archived message gzip pagination and search, and 15-minute message edit de
   assert.equal(page.next_before, page.messages[0].seq);
   await request('GET', path + '?before=' + page.next_before, { token, expect: { messages: [], next_before: null } });
   await request('GET', path, { token: outsider, status: 403, code: 'CHAT_NOT_MEMBER' });
-  const search = '/search?q=needle&conversationId=' + conv;
-  await request('GET', search, { token, expect: { messages: [] } });
+  const search = '/search?q=luu%20tru%20need&conversationId=' + conv;
+  await request('GET', search, { token, expect: { messages: [], nextBefore: null } });
   const { messages } = await request('GET', search + '&includeArchive=1', { token });
   assert.deepEqual(messages.map(row => row.id), [message]);
+  const filtered = '/search?' + new URLSearchParams({
+    q: 'luu tru', conversationId: conv, from: owner.accountId, since: '2024-01-01', until: '2024-01-01', includeArchive: '1',
+  });
+  assert.deepEqual((await request('GET', filtered, { token })).messages.map(row => row.id), [message]);
+  const archivedFile = '/search?' + new URLSearchParams({
+    q: 'bien ba', conversationId: conv, kind: 'file', includeArchive: '1',
+  });
+  assert.deepEqual((await request('GET', archivedFile, { token })).messages.map(row => row.id), [message]);
+  await request('GET', archivedFile.replace('kind=file', 'kind=image'), { token, expect: { messages: [], nextBefore: null } });
+  const older = await sendMessage(token, conv, { body: 'Lưu trữ contract needle' });
+  const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query("UPDATE chat_messages SET created_at='2023-12-31 00:00:00+00' WHERE id=$1", [older.id]);
+  } finally {
+    await client.end();
+  }
+  const archiveSearch = search + '&includeArchive=1&limit=1';
+  const first = await request('GET', archiveSearch, { token });
+  assert.deepEqual(first.messages.map(row => row.id), [message]);
+  assert.equal(typeof first.nextBefore, 'string');
+  const second = await request('GET', archiveSearch + '&before=' + first.nextBefore, { token });
+  assert.deepEqual(second.messages.map(row => row.id), [older.id]);
+  assert.equal(second.nextBefore, null);
+  assert.deepEqual((await request('GET', filtered.replace('until=2024-01-01', 'until=2024-01-02').replace('since=2024-01-01', 'since=2024-01-02'), { token })).messages, []);
   for (const method of ['PATCH', 'DELETE']) {
     await request(method, '/messages/' + live, {
       token, body: method === 'PATCH' ? { body: 'Late edit' } : undefined,

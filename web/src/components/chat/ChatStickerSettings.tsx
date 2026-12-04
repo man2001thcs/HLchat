@@ -1,3 +1,5 @@
+import { EmojiPicker } from './EmojiPicker.tsx';
+import { prepareSticker, stickerTypes } from './stickerImage.ts';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Ellipsis, ImagePlus, X } from 'lucide-react';
@@ -7,19 +9,111 @@ import { BottomSheet } from '../common/BottomSheet.tsx';
 import { showConfirm } from '../common/dialogs.tsx';
 import { actionButton, field, iconButton } from './Composer.tsx';
 
-const types = 'image/png,image/webp,.png,.webp';
 const formValues = (event: FormEvent<HTMLFormElement>) => {
   event.preventDefault();
   return new FormData(event.currentTarget);
 };
-const validFile = (value: FormDataEntryValue | null): value is File =>
-  value instanceof File && value.size > 0 && value.size <= 512 * 1024;
+
+function StickerEmoji({ value, change }: { value: string; change: (value: string) => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  return <div className="min-w-0">
+    <button ref={anchor} type="button" className={actionButton + ' text-xl'} aria-label={t('chat.emoji')}
+      aria-expanded={open} onClick={() => setOpen(!open)}>{value || '☺'}</button>
+    {open && <div className="mt-1 min-w-0 rounded-lg border border-slate-200 p-2" onKeyDown={event => {
+      if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); anchor.current?.focus(); }
+    }}>
+      <EmojiPicker maxBytes={64} select={emoji => { change(emoji); setOpen(false); anchor.current?.focus(); }} />
+    </div>}
+  </div>;
+}
+
+function StickerPreview({ file }: { file: File }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  return url && <img src={url} alt="" className="size-12 shrink-0 object-contain" />;
+}
+
+type StickerDraft = { id: number; file: File; emoji: string; error?: string };
+
+function StickerUpload({ pack, busy, refresh }: { pack: ChatStickerPack; busy: boolean; refresh: () => Promise<void> }) {
+  const t = useT();
+  const [drafts, setDrafts] = useState<StickerDraft[]>([]);
+  const [pending, setPending] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const nextId = useRef(0);
+  const remaining = 120 - pack.stickers.length;
+  const pick = async (files: File[]) => {
+    if (pending || busy || !files.length) return;
+    setPending(true);
+    const errors: string[] = [];
+    const room = Math.max(0, remaining - drafts.length);
+    if (files.length > room) errors.push(t('chat.stickerPackFull'));
+    const prepared: StickerDraft[] = [];
+    for (const file of files.slice(0, room)) {
+      try {
+        prepared.push({ id: nextId.current++, file: await prepareSticker(file), emoji: '👍' });
+      } catch (error) {
+        errors.push(file.name + ' · ' + t(error instanceof Error && error.message === 'size' ? 'chat.stickerImageSize' : 'chat.stickerImageFormat'));
+      }
+    }
+    setDrafts(previous => [...previous, ...prepared]);
+    setErrors(errors);
+    setPending(false);
+  };
+  return <form className="space-y-2" onSubmit={async event => {
+    event.preventDefault();
+    if (pending || busy) return;
+    setPending(true);
+    const failed: StickerDraft[] = [];
+    try {
+      for (const draft of drafts) {
+        if (!draft.emoji) { failed.push({ ...draft, error: t('chat.stickerEmojiRequired') }); continue; }
+        try { await chatExpressionApi.uploadSticker(pack.id, draft.file, draft.emoji); }
+        catch (error) {
+          failed.push({ ...draft, error: error instanceof Error && error.message === 'CHAT_INVALID' ? t('chat.stickerImageRejected') : chatError(t, error) });
+        }
+      }
+      setDrafts(failed);
+      await refresh();
+    } catch (error) {
+      setErrors([chatError(t, error)]);
+    } finally { setPending(false); }
+  }}>
+    <label className="relative flex min-h-16 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-center text-sm focus-within:ring-2"
+      onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void pick(Array.from(event.dataTransfer.files)); }}>
+      <ImagePlus size={18} />{t('chat.stickerChooseImages')}
+      <input type="file" className="absolute inset-0 size-full cursor-pointer opacity-0" accept={stickerTypes} multiple disabled={busy || pending || remaining <= 0}
+        onChange={event => { void pick(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''; }} />
+    </label>
+    {errors.map((error, index) => <p key={index} role="alert" className="break-words text-xs text-rose-700">{error}</p>)}
+    {drafts.map(draft => <div key={draft.id} className="space-y-1 rounded-lg border border-slate-200 p-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <StickerPreview file={draft.file} />
+        <span className="min-w-0 flex-1 truncate text-xs">{draft.file.name}</span>
+        <button type="button" className={iconButton} aria-label={t('common.close')} disabled={pending}
+          onClick={() => setDrafts(previous => previous.filter(entry => entry.id !== draft.id))}><X size={16} /></button>
+      </div>
+      <StickerEmoji value={draft.emoji} change={emoji => {
+        if (!pending) setDrafts(previous => previous.map(entry => entry.id === draft.id ? { ...entry, emoji, error: undefined } : entry));
+      }} />
+      {draft.error && <p role="alert" className="text-xs text-rose-700">{draft.error}</p>}
+    </div>)}
+    <button className={actionButton} disabled={busy || pending || !drafts.length}>{t(pending ? 'chat.loading' : 'chat.stickerUpload')}</button>
+  </form>;
+}
 
 function StickerEditor({ item, close, save, remove }: {
   item: ChatSticker; close: () => void; save: (data: { emoji: string; sort: number }) => void; remove: () => void;
 }) {
   const t = useT();
   const formId = useId();
+  const [emoji, setEmoji] = useState(item.emoji);
   const title = t('chat.editSticker', { emoji: item.emoji });
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -47,11 +141,11 @@ function StickerEditor({ item, close, save, remove }: {
       <form id={formId} className="grid min-h-0 flex-1 grid-cols-1 content-start gap-2 overflow-y-auto overscroll-contain p-3 sm:grid-cols-2 sm:p-5"
         onSubmit={event => {
           const values = formValues(event);
-          save({ emoji: String(values.get('emoji')).trim(), sort: Number(values.get('sort')) });
+          save({ emoji, sort: Number(values.get('sort')) });
         }}>
-        <label className="min-w-0 text-sm">{t('chat.emoji')}
-          <input name="emoji" className={field} defaultValue={item.emoji} required maxLength={32} />
-        </label>
+        <div className="min-w-0 text-sm">{t('chat.emoji')}
+          <StickerEmoji value={emoji} change={setEmoji} />
+        </div>
         <label className="min-w-0 text-sm">{t('chat.stickerOrder')}
           <input type="number" name="sort" className={field} defaultValue={item.sort} min={0} max={2147483647} step={1} required />
         </label>
@@ -85,7 +179,7 @@ export function ChatStickerSettings() {
     finally { setBusy(false); }
   };
   const pack = packs.find(entry => entry.id === selection);
-  return <div className="space-y-3">
+  return <div className="space-y-3 text-slate-900">
     <label className="block text-sm">{t('chat.stickerPacks')}
       <select className={field} value={selection} onChange={event => setSelection(event.target.value)}>
         <option value="">{t('chat.newStickerPack')}</option>
@@ -122,31 +216,16 @@ export function ChatStickerSettings() {
         {pack.cover && <img src={chatMediaUrl(pack.cover)} alt={t('chat.stickerCover')} className="size-12 object-contain" />}
         <label className={actionButton + ' relative inline-flex cursor-pointer items-center gap-2 focus-within:ring-2'}>
           <ImagePlus size={16} />{t('chat.stickerCover')}
-          <input type="file" aria-label={t('chat.stickerCover')} accept={types} disabled={busy}
+          <input type="file" aria-label={t('chat.stickerCover')} accept={stickerTypes} disabled={busy}
             className="absolute inset-0 w-full cursor-pointer opacity-0" onChange={event => {
               const file = event.currentTarget.files?.[0] ?? null;
               event.currentTarget.value = '';
               if (!file) return;
-              if (!validFile(file)) { setError(new Error('CHAT_INVALID')); return; }
-              void run(() => chatExpressionApi.uploadSticker(pack.id, file));
+              void run(async () => chatExpressionApi.uploadSticker(pack.id, await prepareSticker(file)));
             }} />
         </label>
       </div>
-      <form key={'upload-' + pack.id} className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[1fr_7rem_auto]" onSubmit={event => {
-        const form = event.currentTarget;
-        const values = formValues(event);
-        const file = values.get('file');
-        if (!validFile(file)) { setError(new Error('CHAT_INVALID')); return; }
-        void run(async () => { await chatExpressionApi.uploadSticker(pack.id, file, String(values.get('emoji')).trim()); form.reset(); });
-      }}>
-        <label className="min-w-0 text-sm">{t('chat.sticker')}
-          <input type="file" name="file" accept={types} className={field} required disabled={busy || pack.stickers.length >= 120} />
-        </label>
-        <label className="min-w-0 text-sm">{t('chat.emoji')}
-          <input name="emoji" className={field} required maxLength={32} />
-        </label>
-        <button className={actionButton} disabled={busy || pack.stickers.length >= 120}>{t('chat.stickerUpload')}</button>
-      </form>
+      <StickerUpload key={pack.id} pack={pack} busy={busy} refresh={refresh} />
       <p className="text-xs text-slate-600">{t('chat.stickerLimits', { n: pack.stickers.length })}</p>
       <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
         {pack.stickers.map(sticker => <button type="button" key={sticker.id} className="min-h-10 min-w-0 rounded-lg border border-slate-200 p-1 hover:bg-slate-100"
@@ -158,7 +237,7 @@ export function ChatStickerSettings() {
     </section>}
     {pack && packMenu && <BottomSheet desktop="center" zClass="z-[120]" onClose={() => setPackMenu(false)}
       panelClass="rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] md:w-[min(24rem,95vw)] md:rounded-2xl">
-      <div className="grid gap-2 p-3">
+      <div role="dialog" aria-modal="true" aria-label={t('chat.actions')} className="grid gap-2 p-3 text-slate-900">
         <button type="button" className={actionButton + ' text-rose-700'} onClick={() => {
           setPackMenu(false);
           void (async () => {

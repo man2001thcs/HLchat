@@ -172,22 +172,29 @@ export async function withServer(task, { schemaOnly = false } = {}) {
     const command = process.env.CONTRACT_SERVER_CMD
       ? ['/bin/sh', ['-c', process.env.CONTRACT_SERVER_CMD]]
       : [join(root, 'server-rs/target/release/hlchat-server'), []];
-    server = launch(...command, { cwd: directory, env: serverEnv, stdio: ['ignore', schemaOnly ? process.stderr : 'inherit', 'inherit'] });
-    const deadline = Date.now() + 30_000;
-    while (true) {
-      interrupted.signal.throwIfAborted();
-      if (server.error) throw server.error;
-      if (server.child.exitCode !== null || server.child.signalCode) throw new Error('Server exited before readiness');
-      const response = await fetch(base + '/readyz', { signal: AbortSignal.timeout(500) }).catch(() => null);
-      if (response) {
-        const body = await response.json();
-        if (response.ok && body.ready === true) break;
+    const startServer = async () => {
+      server = launch(...command, { cwd: directory, env: serverEnv, stdio: ['ignore', schemaOnly ? process.stderr : 'inherit', 'inherit'] });
+      const deadline = Date.now() + 30_000;
+      while (true) {
+        interrupted.signal.throwIfAborted();
+        if (server.error) throw server.error;
+        if (server.child.exitCode !== null || server.child.signalCode) throw new Error('Server exited before readiness');
+        const response = await fetch(base + '/readyz', { signal: AbortSignal.timeout(500) }).catch(() => null);
+        if (response) {
+          const body = await response.json();
+          if (response.ok && body.ready === true) break;
+        }
+        if (Date.now() > deadline) throw new Error('Timed out waiting for /readyz');
+        await delay(100);
       }
-      if (Date.now() > deadline) throw new Error('Timed out waiting for /readyz');
-      await delay(100);
-    }
+    };
+    await startServer();
     return await task({
       base, database: url.href, directory, signal: interrupted.signal,
+      async restartServer() {
+        await server.stop();
+        await startServer();
+      },
       async withoutDatabase(check) {
         await admin.query('ALTER DATABASE "' + name + '" ALLOW_CONNECTIONS false');
         try {

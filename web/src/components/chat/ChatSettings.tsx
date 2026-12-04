@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { MotionSettings } from './MotionSettings.tsx';
 import { useTransitionDirection } from '../../utils/chatTransitions.ts';
 import { ChatSecuritySettings } from './ChatSecuritySettings.tsx';
@@ -12,11 +13,16 @@ import { chatAuthApi, chatBasicsApi, chatError, chatExpressionApi, type ChatProf
 import { showConfirm } from '../common/dialogs.tsx';
 import { Modal } from './ChatModal.tsx';
 import { chatButton, chatInput, chatPrimary } from './ChatLogin.tsx';
+import { ScrollTabs } from '../common/ScrollTabs.tsx';
+import { notifyChatStateChanged } from '../../chat/chatStateEvents.ts';
 
 const fields = (event: FormEvent<HTMLFormElement>) => {
   event.preventDefault();
   return Object.fromEntries(new FormData(event.currentTarget));
 };
+
+const settingsTab = (active: boolean) => 'min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 text-sm font-semibold transition-colors motion-reduce:transition-none disabled:opacity-50 ' +
+  (active ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900');
 
 export function ChatSettings({ close, standalone }: { close: () => void; standalone?: boolean }) {
   const t = useT();
@@ -43,7 +49,7 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
     setBusy(true);
     setFailure(null);
     setSaved(false);
-    try { await action(); }
+    try { await action(); notifyChatStateChanged(); }
     catch (error) { setFailure(error); }
     finally { setBusy(false); }
   };
@@ -62,20 +68,20 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
   const closeButton = <button type="button" className={chatButton} onClick={close}>{t('common.close')}</button>;
 
   return <Modal title={t('chat.accountSettings')} onClose={close} footer={closeButton}>
-    {profile && <nav className="mb-4 flex flex-wrap gap-2">
-      <button type="button" className={mode === 'profile' ? chatPrimary : chatButton} onClick={() => { setMode('profile'); setCode(undefined); }}>{t('chat.profile')}</button>
-      <button type="button" className={mode === 'privacy' ? chatPrimary : chatButton} onClick={() => setMode('privacy')}>{t('chat.privacy')}</button>
-      <button type="button" className={mode === 'security' ? chatPrimary : chatButton} onClick={() => setMode('security')}>{t('chat.security')}</button>
+    {profile && <nav className="sticky -top-3 z-20 -mx-3 -mt-3 mb-4 bg-white px-3 pt-2 sm:-top-5 sm:-mx-5 sm:-mt-5 sm:px-5 sm:pt-3"><ScrollTabs label={t('chat.accountSettings')} active={mode}>
+      <button type="button" role="tab" aria-selected={mode === 'profile'} className={settingsTab(mode === 'profile')} onClick={() => { setMode('profile'); setCode(undefined); }}>{t('chat.profile')}</button>
+      <button type="button" role="tab" aria-selected={mode === 'privacy'} className={settingsTab(mode === 'privacy')} onClick={() => setMode('privacy')}>{t('chat.privacy')}</button>
+      <button type="button" role="tab" aria-selected={mode === 'security'} className={settingsTab(mode === 'security')} onClick={() => setMode('security')}>{t('chat.security')}</button>
       {profile.role === 'admin' && <>
-      <button type="button" className={mode === 'adminSecurity' ? chatPrimary : chatButton} onClick={() => setMode('adminSecurity')}>{t('chat.adminSecurity')}</button>
-      <button type="button" className={mode === 'accounts' ? chatPrimary : chatButton} disabled={busy} onClick={() => {
+      <button type="button" role="tab" aria-selected={mode === 'adminSecurity'} className={settingsTab(mode === 'adminSecurity')} onClick={() => setMode('adminSecurity')}>{t('chat.adminSecurity')}</button>
+      <button type="button" role="tab" aria-selected={mode === 'accounts'} className={settingsTab(mode === 'accounts')} disabled={busy} onClick={() => {
         setMode('accounts'); void run(reloadAccounts);
       }}>{t('chat.accounts')}</button>
-      <button type="button" className={mode === 'bots' ? chatPrimary : chatButton}
+      <button type="button" role="tab" aria-selected={mode === 'bots'} className={settingsTab(mode === 'bots')}
         onClick={() => { setMode('bots'); setCode(undefined); }}>{t('chat.manageBots')}</button>
-      <button type="button" className={mode === 'stickers' ? chatPrimary : chatButton}
+      <button type="button" role="tab" aria-selected={mode === 'stickers'} className={settingsTab(mode === 'stickers')}
         onClick={() => { setMode('stickers'); setCode(undefined); }}>{t('chat.sticker')}</button>
-      <button type="button" className={mode === 'adminSettings' ? chatPrimary : chatButton} onClick={() => {
+      <button type="button" role="tab" aria-selected={mode === 'adminSettings'} className={settingsTab(mode === 'adminSettings')} onClick={() => {
         setMode('adminSettings');
         setCode(undefined);
         void run(async () => {
@@ -85,7 +91,7 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
         });
       }}>{t('chat.adminSettings')}</button>
       </>}
-    </nav>}
+    </ScrollTabs></nav>}
     <div ref={content} className="min-w-0 space-y-3">
       {mode === 'profile' && <MotionSettings embedded={!standalone} />}
       {profile && mode === 'security' && <ChatSecuritySettings key="personal" admin={false} profile={profile} standalone={standalone} />}
@@ -133,10 +139,14 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
             {profile.avatar_url && <img src={profile.avatar_url} alt="" className="size-10 rounded-full object-cover" />}
             <label className={chatButton + ' inline-flex cursor-pointer items-center'}>
               {t('chat.changeAvatar')}
-              <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" disabled={busy}
+              <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy}
                 onChange={event => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = '';
+                  if (file && file.size > (file.type === 'image/gif' ? 10 : 20) * 1024 * 1024) {
+                    setFailure(new Error('CHAT_AVATAR_FILE'));
+                    return;
+                  }
                   if (file) void run(async () => { setProfile(await chatAuthApi.avatar(file)); setSaved(true); });
                 }} />
             </label>
@@ -214,6 +224,6 @@ export function ChatSettings({ close, standalone }: { close: () => void; standal
         <button className={chatButton} onClick={closeSheet}>{t('common.close')}</button>
       </div>}
     </BottomSheet>}
-    {!profile && failure == null && <p role="status" className="text-sm">{t('chat.loading')}</p>}
+    {!profile && failure == null && <LoadingInline />}
   </Modal>;
 }

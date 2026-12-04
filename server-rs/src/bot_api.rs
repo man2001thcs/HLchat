@@ -543,8 +543,9 @@ pub async fn call(
         }
         "getMyCommands"=>Ok(bot["commands"].clone()),
         "setMyCommands"=>set_commands(app,bot,&data["commands"]).await,
+        "getFile"=>files::bot_file(app,field(data,"file_id")?,user).await,
         "sendChatAction"=>{
-            if data["action"]!="typing" {return Err(INVALID);}
+            if !matches!(data["action"].as_str(), Some("typing" | "upload_document")) {return Err(INVALID);}
             service::typing(app,user,field(data,"chat_id")?).await?;
             Ok(json!(true))
         }

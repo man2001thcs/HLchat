@@ -299,7 +299,7 @@ pub async fn upload(
     let emoji = if cover {
         None
     } else {
-        Some(reactions::emoji(raw, 64)?)
+        Some(reactions::emoji(raw, 64).map_err(|_| ChatError("CHAT_STICKER_EMOJI_INVALID", 400))?)
     };
     let id = if cover { pack.to_owned() } else { id() };
     let key = format!("chat/stickers/{pack}/{}.{ext}", crate::core::id());
@@ -314,7 +314,7 @@ pub async fn upload(
     let (count,sort): (i64,i32) = sqlx::query_as("SELECT count(*),coalesce(max(sort),0) FROM chat_stickers WHERE pack_id=$1 AND deleted_at IS NULL")
         .bind(pack).fetch_one(&mut *tx).await?;
     if !cover && count >= 120 {
-        return Err(INVALID);
+        return Err(ChatError("CHAT_STICKER_PACK_FULL", 400));
     }
     let result: Result<()> = async {
         app.storage

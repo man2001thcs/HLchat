@@ -1,4 +1,4 @@
-import { AlertCircle, KeyRound, LogIn } from 'lucide-react';
+import { AlertCircle, KeyRound, LogIn, MessagesSquare, ShieldCheck, Video } from 'lucide-react';
 import { ChatTurnstile } from './ChatTurnstile.tsx';
 import { useState, type FormEvent } from 'react';
 import { useT } from '../../i18n/index.ts';
@@ -40,13 +40,40 @@ export function ChatLogin({ oauthFailed }: { oauthFailed?: boolean }) {
     void run(() => chatAuthApi.login(activation ? 'activate' : 'phone', { ...Object.fromEntries(values), turnstileToken: captchaToken }));
   };
   const loginErp = () => void run(() => beginChatOAuth(false));
-  return <div className="grid min-h-full place-items-center bg-slate-50 p-4">
-    <section className="w-full max-w-sm space-y-4 rounded-xl border border-slate-200 bg-white p-5 text-sm shadow-sm sm:p-7">
-      <div className="text-center">
-        <div className="mx-auto mb-3 size-16 rounded-xl bg-white"><img className="size-full" src={import.meta.env.BASE_URL + 'logo.svg'} alt={t('chat.logoAlt')} /></div>
+  const logo = <img className="size-full" src={import.meta.env.BASE_URL + 'logo.svg'} alt={t('chat.logoAlt')} />;
+  const features = [
+    [MessagesSquare, 'chat.loginFeatureChat'],
+    [Video, 'chat.loginFeatureCall'],
+    [ShieldCheck, 'chat.loginFeatureSecure'],
+  ] as const;
+  return <div className="relative isolate grid min-h-full place-items-center overflow-hidden bg-slate-50 p-4 sm:p-8">
+    <div aria-hidden="true" className="pointer-events-none absolute -left-24 -top-24 -z-10 size-80 rounded-full chat-chrome-fill opacity-15 blur-3xl" />
+    <div aria-hidden="true" className="pointer-events-none absolute -bottom-32 -right-24 -z-10 size-96 rounded-full bg-blue-400 opacity-15 blur-3xl" />
+    <div className="grid w-full max-w-sm overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl md:max-w-4xl md:grid-cols-[1fr_1.1fr]">
+    <aside className="relative hidden flex-col justify-between gap-8 overflow-hidden chat-chrome-fill p-8 text-white md:flex lg:p-10">
+      <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-16 size-56 rounded-full bg-white opacity-10" />
+      <div aria-hidden="true" className="pointer-events-none absolute -bottom-20 -left-10 size-64 rounded-full bg-white opacity-5" />
+      <div className="relative space-y-4">
+        <div className="size-16 rounded-2xl bg-white p-1.5 shadow-lg">{logo}</div>
+        <div>
+          <h1 className="text-2xl font-bold lg:text-3xl">{t('chat.title')}</h1>
+          <p className="mt-2 text-sm text-white/85 lg:text-base">{t('chat.loginDescription')}</p>
+        </div>
+      </div>
+      <ul className="relative space-y-3 text-sm">
+        {features.map(([Icon, key]) => <li key={key} className="flex items-center gap-3">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/15"><Icon size={18} aria-hidden="true" /></span>
+          <span className="min-w-0">{t(key)}</span>
+        </li>)}
+      </ul>
+    </aside>
+    <section className="w-full min-w-0 space-y-4 p-5 text-sm sm:p-8">
+      <div className="text-center md:hidden">
+        <div className="mx-auto mb-3 size-16 rounded-2xl bg-white p-1 shadow-md">{logo}</div>
         <h1 className="text-lg font-bold sm:text-xl">{t('chat.title')}</h1>
         <p className="mt-1 text-slate-600">{t('chat.loginDescription')}</p>
       </div>
+      <h2 className="hidden text-xl font-bold md:block">{t('chat.signIn')}</h2>
       <button type="button" className="chat-chrome-fill flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-3 py-2 font-semibold text-white disabled:opacity-50"
         disabled={busy} onClick={loginErp}><LogIn size={18} aria-hidden="true" />{t('chat.erpLogin')}</button>
       <div className="flex items-center gap-3 text-xs text-slate-600 before:h-px before:flex-1 before:bg-slate-200 after:h-px after:flex-1 after:bg-slate-200">{t('chat.loginOr')}</div>
@@ -76,5 +103,6 @@ export function ChatLogin({ oauthFailed }: { oauthFailed?: boolean }) {
         <span className="min-w-0 [overflow-wrap:anywhere]">{failure != null ? chatError(t, failure) : t('chat.oauthFailed')}</span>
       </div>}
     </section>
+    </div>
   </div>;
 }

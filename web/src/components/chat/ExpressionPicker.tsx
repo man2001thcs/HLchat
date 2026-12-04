@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from 'react';
 import { X } from 'lucide-react';
@@ -9,15 +10,16 @@ import { useTransitionDirection } from '../../utils/chatTransitions.ts';
 import { actionButton, field, iconButton } from './Composer.tsx';
 import { EmojiPicker } from './EmojiPicker.tsx';
 
-export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd, compact = false, widthRem = 27 }: {
+export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd, compact = false, widthRem = 27, floating = false, dismissOnScroll = false, zClass = 'z-[100]', arrow = false }: {
   title: string; close: () => void; children: ReactNode; anchor: RefObject<HTMLElement | null>;
-  bar?: RefObject<HTMLElement | null>; alignEnd?: boolean; compact?: boolean; widthRem?: number;
+  bar?: RefObject<HTMLElement | null>; alignEnd?: boolean; compact?: boolean; widthRem?: number; floating?: boolean; dismissOnScroll?: boolean; zClass?: string; arrow?: boolean;
 }) {
   const t = useT();
   const [mobile, setMobile] = useState(() => !matchMedia('(min-width: 768px)').matches);
   const panel = useRef<HTMLDivElement>(null);
   const dismiss = useRef(close);
   dismiss.current = close;
+  const [aboveAnchor, setAboveAnchor] = useState(false);
   const [position, setPosition] = useState<CSSProperties>();
   useLayoutEffect(() => {
     const button = anchor.current;
@@ -35,34 +37,40 @@ export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd,
       const leftEdge = Math.max(0, bounds.left) + 8;
       const rightEdge = Math.min(document.documentElement.clientWidth, bounds.right) - 8;
       const rail = toolbar.getBoundingClientRect();
-      const railTop = mobile ? (composer?.offsetWidth ? composer.getBoundingClientRect().top : bottom) : rail.top;
-      const width = mobile ? rightEdge - leftEdge : Math.min(widthRem * parseFloat(getComputedStyle(document.documentElement).fontSize), rightEdge - leftEdge);
+      const railTop = mobile && !floating ? (composer?.offsetWidth ? composer.getBoundingClientRect().top : bottom) : rail.top;
+      const width = mobile && !floating ? rightEdge - leftEdge : Math.min(widthRem * parseFloat(getComputedStyle(document.documentElement).fontSize), rightEdge - leftEdge);
       const above = Math.max(0, railTop - top - 16);
       const below = Math.max(0, bottom - rail.bottom - 16);
       const cap = Math.max(0, (bottom - top) * 0.6);
-      const openAbove = mobile || above >= cap || above >= below;
+      const openAbove = floating ? above >= (panel.current?.offsetHeight || 200) || above >= below : mobile || above >= cap || above >= below;
+      setAboveAnchor(openAbove);
       setPosition({
         width,
-        left: mobile ? leftEdge : Math.min(rightEdge - width, Math.max(leftEdge, alignEnd ? rect.right - width : rect.left)),
+        left: mobile && !floating ? leftEdge : Math.min(rightEdge - width, Math.max(leftEdge, alignEnd ? rect.right - width : rect.left)),
         ...(openAbove ? { bottom: window.innerHeight - Math.min(railTop, bottom) + 8 } : { top: Math.max(rail.bottom, top) + 8 }),
         maxHeight: Math.min(openAbove ? above : below, cap),
       });
     };
     reposition();
     const observer = new ResizeObserver(reposition);
+    if (panel.current) observer.observe(panel.current);
     for (const element of new Set([button, frame, toolbar, composer])) if (element) observer.observe(element);
     window.addEventListener('resize', reposition);
-    document.addEventListener('scroll', reposition, true);
+    const scroll = (event: Event) => {
+      if (dismissOnScroll && !panel.current?.contains(event.target as Node)) dismiss.current();
+      else reposition();
+    };
+    document.addEventListener('scroll', scroll, true);
     window.visualViewport?.addEventListener('resize', reposition);
     window.visualViewport?.addEventListener('scroll', reposition);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', reposition);
-      document.removeEventListener('scroll', reposition, true);
+      document.removeEventListener('scroll', scroll, true);
       window.visualViewport?.removeEventListener('resize', reposition);
       window.visualViewport?.removeEventListener('scroll', reposition);
     };
-  }, [anchor, bar, mobile, alignEnd, widthRem]);
+  }, [anchor, bar, mobile, alignEnd, widthRem, floating, dismissOnScroll]);
   useEffect(() => {
     const query = matchMedia('(min-width: 768px)');
     const resize = () => setMobile(!query.matches);
@@ -70,7 +78,7 @@ export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd,
     return () => query.removeEventListener('change', resize);
   }, []);
   useEffect(() => {
-    if (mobile) return;
+    if (mobile && !floating) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panel.current && !panel.current.contains(target) && !anchor.current?.contains(target)) close();
@@ -84,9 +92,9 @@ export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd,
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('keydown', escape);
     };
-  }, [anchor, close, mobile]);
+  }, [anchor, close, mobile, floating]);
   const contents = <div role="dialog" aria-label={title} className="flex max-h-[inherit] min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-xl">
-    {mobile && <SheetHandle />}
+    {mobile && !floating && <SheetHandle />}
     {!compact && <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3">
       <h3 className="min-w-0 truncate text-sm font-bold sm:text-base">{title}</h3>
       <button type="button" className={iconButton} onClick={close} aria-label={t('common.close')}><X size={18} /></button>
@@ -94,8 +102,12 @@ export function ExpressionPanel({ title, close, children, anchor, bar, alignEnd,
     <div data-sheet-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-3">{children}</div>
   </div>;
   if (!position) return null;
-  if (mobile) return <BottomSheet onClose={close} anchored={position} panelClass="max-h-[inherit]">{contents}</BottomSheet>;
-  return createPortal(<div ref={panel} style={position} className="hl-anchored-popover fixed z-[100]">{contents}</div>, document.body);
+  if (mobile && !floating) return <BottomSheet onClose={close} anchored={position} panelClass="max-h-[inherit]">{contents}</BottomSheet>;
+  return createPortal(<div ref={panel} style={position} className={'hl-anchored-popover fixed ' + zClass}>
+    {arrow && <span aria-hidden="true" className={'pointer-events-none absolute size-2 rotate-45 border-slate-200 bg-white '
+      + (aboveAnchor ? '-bottom-1 border-b border-r ' : '-top-1 border-l border-t ')
+      + (alignEnd ? 'right-5' : 'left-5')} />}
+    {contents}</div>, document.body);
 }
 
 function Stickers({ select }: { select: (id: string) => void }) {
@@ -115,7 +127,7 @@ function Stickers({ select }: { select: (id: string) => void }) {
     finally { setBusy(false); }
   };
   return <div className="space-y-2">
-    {busy && <p role="status" className="text-sm">{t('chat.loading')}</p>}
+    {busy && <LoadingInline />}
     {error != null && <p role="alert" className="text-sm text-rose-700">{chatError(t, error)}</p>}
     {!busy && !packs.length && error == null && <p className="text-sm text-slate-600">{t('chat.expressionEmpty')}</p>}
     {packs.map(pack => <section key={pack.id} className="rounded-lg border border-slate-200 p-2">
@@ -193,7 +205,7 @@ function Gifs({ upload, select }: { upload: (file: File) => void; select: (token
         {t('chat.findExpressions')}
       </button>
     </div>}
-    {busy && <p role="status" className="text-sm">{t('chat.loading')}</p>}
+    {busy && <LoadingInline />}
     {error != null && <p role="alert" className="text-sm text-rose-700">{chatError(t, error)}</p>}
     {!busy && !page.results.length && searched && error == null && <p className="text-sm text-slate-600">{t('chat.expressionEmpty')}</p>}
     <div className="grid grid-cols-3 gap-1">

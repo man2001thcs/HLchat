@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { useEffect } from 'react';
 import { useT } from '../../i18n/index.ts';
 import { getAuthToken } from '../../services/authToken.ts';
@@ -85,5 +86,5 @@ export function ChatOAuthCallback() {
       location.replace(back.pathname + back.search);
     });
   }, []);
-  return <p className="p-4 text-sm" role="status">{t('chat.loading')}</p>;
+  return <LoadingInline className="p-4" />;
 }

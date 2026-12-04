@@ -1,0 +1,100 @@
+const vi = {
+  start: 'Tệp được gửi tới dịch vụ AI Gemini / ChatGPT để xử lý. Không gửi tài liệu mật.',
+  engineOff: 'Lõi chưa bật.',
+  engineSelected: 'Đã chọn lõi',
+  auto: 'Tự động',
+  openaiImage: 'ChatGPT hỗ trợ ảnh JPEG, PNG và WebP. Vui lòng gửi lại ảnh ở một trong các định dạng này.',
+  help: 'Gửi tệp hoặc nêu yêu cầu bằng lời. /tomtat tóm tắt, /dich vi|en|zh dịch, /soan docx|xlsx tạo tệp, /moi xóa ngữ cảnh, /help xem trợ giúp.',
+  off: 'Bot đang tắt.',
+  reset: 'Đã xóa ngữ cảnh hội thoại.',
+  limit: 'Bạn đã đạt giới hạn 30 yêu cầu mỗi giờ. Vui lòng chờ rồi thử lại.',
+  large: 'Tệp vượt quá 20 MB.',
+  unsupported: 'Định dạng tệp này chưa được hỗ trợ.',
+  noFile: 'Hãy gửi tệp cùng yêu cầu hoặc gửi tệp trước.',
+  editOnly: 'Bot có thể sửa tệp DOCX, XLSX và PDF có lớp chữ.',
+  syntax: 'Dùng /dich vi|en|zh hoặc /soan docx|xlsx <yêu cầu>.',
+  failure: 'Không xử lý được yêu cầu. Vui lòng thử lại.',
+  timeout: 'Đã hết thời gian xử lý. Vui lòng thử lại.',
+  pdfPage: 'Trang',
+  pdfPlaces: 'chỗ',
+  pdfOverlay: 'Chữ mới là lớp phủ, chữ gốc vẫn còn bên dưới. Không dùng cho mục đích pháp lý hoặc bảo mật. Chữ ký số (nếu có) sẽ mất hiệu lực.',
+  pdfPassword: 'Không thể sửa PDF có mật khẩu. Hãy gửi bản PDF đã bỏ mật khẩu.',
+  pdfScanned: 'PDF không có lớp chữ để sửa. Hãy gửi bản gốc DOCX hoặc XLSX.',
+  pdfUnsupported: 'Không thể phủ chữ trong vùng này với bố cục hiện tại. Hãy gửi bản gốc DOCX hoặc XLSX.',
+  pdfNoMatch: 'Không tìm thấy chữ cần thay trong PDF.',
+  applied: 'Số thao tác đã áp dụng',
+  skipped: 'Số thứ tự thao tác đã bỏ qua',
+  locations: 'Vị trí đã sửa',
+  draft: 'tai_lieu',
+};
+
+const en: typeof vi = {
+  start: 'Files are sent to Gemini / ChatGPT AI services for processing. Do not send confidential documents.',
+  engineOff: 'This AI provider is not enabled.',
+  engineSelected: 'AI provider selected:',
+  auto: 'Automatic',
+  openaiImage: 'ChatGPT supports JPEG, PNG, and WebP images. Please resend the image in one of these formats.',
+  help: 'Send a file or describe your request. /tomtat summarizes, /dich vi|en|zh translates, /soan docx|xlsx creates a file, /moi clears context, /help shows help.',
+  off: 'The bot is disabled.',
+  reset: 'Conversation context cleared.',
+  limit: 'You reached the limit of 30 requests per hour. Please wait and try again.',
+  large: 'The file exceeds 20 MB.',
+  unsupported: 'This file format is unsupported.',
+  noFile: 'Attach a file to your request or send it first.',
+  editOnly: 'The bot can edit DOCX, XLSX, and PDFs with a text layer.',
+  syntax: 'Use /dich vi|en|zh or /soan docx|xlsx <request>.',
+  failure: 'The request could not be processed. Please try again.',
+  timeout: 'The request timed out. Please try again.',
+  pdfPage: 'Page',
+  pdfPlaces: 'places',
+  pdfOverlay: 'The replacement is an overlay. The original text remains underneath. Do not use this for legal or security purposes. Digital signatures will become invalid.',
+  pdfPassword: 'Password-protected PDFs cannot be edited. Send an unlocked PDF.',
+  pdfScanned: 'This PDF has no text layer. Send the original DOCX or XLSX.',
+  pdfUnsupported: 'The text cannot be overlaid in the available space or layout. Send the original DOCX or XLSX.',
+  pdfNoMatch: 'The requested text was not found in the PDF.',
+  applied: 'Operations applied',
+  skipped: 'Skipped operation numbers',
+  locations: 'Edited locations',
+  draft: 'document',
+};
+
+const zh: typeof vi = {
+  start: '文件将发送至 Gemini / ChatGPT AI 服务处理。请勿发送机密文件。',
+  engineOff: '此 AI 服务尚未启用。',
+  engineSelected: '已选择 AI 服务',
+  auto: '自动',
+  openaiImage: 'ChatGPT 支持 JPEG、PNG 和 WebP 图片。请使用这些格式之一重新发送图片。',
+  help: '可发送文件或直接描述需求。/tomtat 总结，/dich vi|en|zh 翻译，/soan docx|xlsx 生成文件，/moi 清除上下文，/help 查看帮助。',
+  off: '机器人已停用。',
+  reset: '已清除对话上下文。',
+  limit: '每小时最多 30 次请求，请稍后重试。',
+  large: '文件超过 20 MB。',
+  unsupported: '暂不支持此文件格式。',
+  noFile: '请随请求附上文件，或先发送文件。',
+  editOnly: '机器人可编辑 DOCX、XLSX 和含文字层的 PDF 文件。',
+  syntax: '请使用 /dich vi|en|zh 或 /soan docx|xlsx <需求>。',
+  failure: '处理请求失败，请重试。',
+  timeout: '请求超时，请重试。',
+  pdfPage: '第',
+  pdfPlaces: '处',
+  pdfOverlay: '新文字覆盖在原文字上。请勿用于法律或保密目的。数字签名将失效。',
+  pdfPassword: '无法编辑受密码保护的 PDF。请发送已解锁的 PDF。',
+  pdfScanned: '此 PDF 没有文字层。请发送原始 DOCX 或 XLSX 文件。',
+  pdfUnsupported: '无法在现有空间或布局中覆盖文字。请发送原始 DOCX 或 XLSX 文件。',
+  pdfNoMatch: 'PDF 中未找到需要替换的文字。',
+  applied: '已应用的操作数',
+  skipped: '已跳过的操作编号',
+  locations: '已编辑的位置',
+  draft: '文档',
+};
+
+export const strings = { vi, en, zh };
+export type Language = keyof typeof strings;
+export function language(text: string, locale?: string, previous?: Language): Language {
+  if (/\p{Script=Han}/u.test(text)) return 'zh';
+  if (/[ăâđêôơưàáảãạèéẻẽẹìíỉĩịòóỏõọùúủũụỳýỷỹỵ\u1ea0-\u1ef9]/i.test(text)
+    || /\b(tom tat|chinh sua|sua|soan|giup|cho toi|dich sang|them cot|bao cao)\b/i.test(text)) return 'vi';
+  if (/\b(please|summari[sz]e|write|translate|add|edit|create|help|the|this|review)\b/i.test(text)) return 'en';
+  const code = locale?.split('-')[0];
+  return code === 'zh' || code === 'en' || code === 'vi' ? code : previous ?? 'vi';
+}

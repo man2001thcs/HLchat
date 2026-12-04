@@ -157,7 +157,7 @@ export function ConversationInfo({ row, userId, onClose, refresh, leave, revisio
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
-        if (!file.size || file.size > 50 * 1024 * 1024) { setError(new Error('CHAT_INVALID')); return; }
+        if (!file.size || file.size > (file.type === "image/gif" ? 10 : 50) * 1024 * 1024) { setError(new Error(file.type === 'image/gif' ? 'CHAT_AVATAR_FILE' : 'CHAT_INVALID')); return; }
         void act(async () => {
           const { key } = await chatApi.upload(row.id, file, () => {}, new AbortController().signal);
           await chatApi.update(row.id, { avatarKey: key });

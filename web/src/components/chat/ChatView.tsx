@@ -1,9 +1,10 @@
 import { useTransitionDirection } from '../../utils/chatTransitions.ts';
+import { notifyChatStateChanged } from '../../chat/chatStateEvents.ts';
 import { ChannelDirectory, ChatDirectory, MentionInbox } from './ChatBasics.tsx';
 import type { CallMedia } from '../../services/chatCallProtocol.ts';
 import { MessagesSquare, UserCog } from 'lucide-react';
 import { ChatSettings } from './ChatSettings.tsx';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useT } from '../../i18n/index.ts';
 import { chatApi, chatError, type ChatMessage } from '../../services/chatApi.ts';
 import type { ErpRecordLink } from '../../services/deepLink.ts';
@@ -14,8 +15,8 @@ import { actionButton, iconButton } from './Composer.tsx';
 import type { ChatInbox } from './useChatInbox.ts';
 import type { ChatOutbox } from './useChatOutbox.ts';
 
-export default function ChatView({ inbox, userId, outbox, openRecord, startCall, standalone }: {
-  startCall: (conv: string, media: CallMedia) => void; standalone?: boolean; inbox: ChatInbox; outbox: ChatOutbox; userId: string; openRecord: (record: ErpRecordLink) => void;
+export default function ChatView({ inbox, userId, outbox, openRecord, startCall, standalone, toolbar }: {
+  toolbar?: ReactNode; startCall: (conv: string, media: CallMedia) => void; standalone?: boolean; inbox: ChatInbox; outbox: ChatOutbox; userId: string; openRecord: (record: ErpRecordLink) => void;
 }) {
   const t = useT();
   const { rows, selected, setSelected, revision, refresh, ready, error } = inbox;
@@ -51,7 +52,7 @@ export default function ChatView({ inbox, userId, outbox, openRecord, startCall,
       {ready && selected && !row && <div role="status" className="border-b border-slate-200 px-3 py-2 text-sm">{t('chat.notFound')}</div>}
       <div className="min-h-0 flex-1"><ConversationList userId={userId} rows={rows} selected={selected} select={select} openNew={() => setCreate(true)} openResult={jump} ready={ready}
         openPanel={setPanel} branded={standalone}
-        actions={<button type="button" className={iconButton} onClick={() => setSettings(true)} aria-label={t('chat.accountSettings')} title={t('chat.accountSettings')}><UserCog size={19} /></button>} /></div>
+        actions={<>{toolbar}<button type="button" className={iconButton} onClick={() => setSettings(true)} aria-label={t('chat.accountSettings')} title={t('chat.accountSettings')}><UserCog size={19} /></button></>} /></div>
     </div>
     {row ? <div ref={mobileEntrance} className="h-full min-h-0 min-w-0">
       <ConversationPane key={row.id + '/' + (selectedTarget?.id ?? '')} row={row} rows={rows} userId={userId} revision={revision} target={selectedTarget}
@@ -75,7 +76,7 @@ export default function ChatView({ inbox, userId, outbox, openRecord, startCall,
     {panel === 'mentions' && <MentionInbox close={() => setPanel(undefined)} open={message => {
       setPanel(undefined); jump(message); void chatApi.read(message.conversation_id, message.seq).then(refresh).catch(() => undefined);
     }} />}
-    {settings && <ChatSettings close={() => setSettings(false)} standalone={standalone} />}
+    {settings && <ChatSettings close={() => { setSettings(false); notifyChatStateChanged(); }} standalone={standalone} />}
     {create && <CreateConversation userId={userId} onClose={() => setCreate(false)} created={async id => {
       setCreate(false);
       await refresh();

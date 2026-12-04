@@ -1,6 +1,7 @@
+import { ChatSplash } from '../components/chat/ChatLoading.tsx';
 import { ChatScreenLock, useChatScreenLock } from './ChatScreenLock.tsx';
 import { useEffect, useRef, useState } from 'react';
-import { Settings } from 'lucide-react';
+import { Settings, X } from 'lucide-react';
 import { useT } from '../i18n/index.ts';
 import { showAlert } from '../components/common/dialogs.tsx';
 import { useCall } from '../components/chat/calls/useCall.ts';
@@ -85,7 +86,7 @@ export function ChatApp() {
       }
     };
     window.addEventListener('message', receive);
-    postEmbedMessage(parent, { type: 'npc-chat:ready', v: 1 });
+    postEmbedMessage(parent, { type: 'npc-chat:ready', v: 1, closeButton: true });
     return () => window.removeEventListener('message', receive);
   }, [setSelected]);
 
@@ -110,12 +111,13 @@ export function ChatApp() {
   }, [inbox.unread]);
 
   if (lock.status?.locked) return <ChatScreenLock status={lock.status} unlock={lock.unlock} />;
+  if (lock.pending && lock.error == null) return <div className="h-dvh" style={{ height }}><ChatSplash /></div>;
   if (lock.pending) return <div className="p-4 text-sm" role="status">
-    {lock.error == null ? t('chat.loading') : chatError(t, lock.error)}
-    {lock.error != null && <button className="ml-2 min-h-10 underline" onClick={() => void chatAuthApi.logout()}>{t('chat.signOut')}</button>}
+    {chatError(t, lock.error)}
+    <button className="ml-2 min-h-10 underline" onClick={() => void chatAuthApi.logout()}>{t('chat.signOut')}</button>
   </div>;
   return <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-white text-slate-900" style={{ height }}>
-    {!embedded && <header className={'flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 pt-[max(0.25rem,env(safe-area-inset-top))] '
+    {!embedded && !account && <header className={'flex shrink-0 flex-wrap items-center gap-2 px-3 py-1 pt-[max(0.25rem,env(safe-area-inset-top))] '
       + (account ? 'chat-chrome-fill justify-between text-white' : 'justify-end bg-slate-50 text-slate-700')}>
       {account && <h1 className="text-lg font-bold sm:text-xl">{t('chat.title')}</h1>}
       <div className="flex items-center gap-1">
@@ -128,11 +130,21 @@ export function ChatApp() {
     </header>}
     <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {account && <CallScreen controller={calls} user={account} rows={inbox.rows} />}
-      {display && <div className="absolute inset-0 z-10 overflow-y-auto bg-white"><DisplaySettings /></div>}
+      {display && <div className="absolute inset-0 z-30 flex flex-col bg-white">
+        {account && <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 px-3 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))]">
+          <h2 className="min-w-0 flex-1 truncate text-base font-bold">{t('prefs.title')}</h2>
+          <button type="button" className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-slate-100" aria-label={t('common.close')} onClick={() => setDisplay(false)}><X size={18} /></button>
+        </div>}
+        <div className="min-h-0 flex-1 overflow-y-auto"><DisplaySettings /></div>
+      </div>}
       {!signedOut && (loading || (embedded && !owner) || oauth === 'busy'
-        ? <p className="p-4 text-sm" role="status">{t('chat.loading')}</p>
+        ? <ChatSplash label={oauth === 'busy' ? t('chat.splashSigningIn') : undefined} />
         : account
-          ? <ChatView inbox={inbox} outbox={outbox} userId={account} startCall={calls.start} standalone={!embedded} openRecord={record => {
+          ? <ChatView toolbar={embedded ? undefined : <>
+            {!desktop && <ChatPwaActions signedIn compact />}
+            <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full hover:bg-slate-100 sm:min-h-10 sm:min-w-10"
+              aria-label={t('prefs.title')} title={t('prefs.title')} aria-pressed={display} onClick={() => setDisplay(value => !value)}><Settings size={19} /></button>
+          </>} inbox={inbox} outbox={outbox} userId={account} startCall={calls.start} standalone={!embedded} openRecord={record => {
             const path = erpRecordUrl(record);
             if (embedded) postEmbedMessage(window.parent, { type: 'npc-chat:open-erp', v: 1, path });
             else window.open(path, '_blank', 'noopener,noreferrer');

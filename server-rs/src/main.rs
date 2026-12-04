@@ -110,6 +110,7 @@ async fn run() -> Result<(), &'static str> {
         gif_cache: Default::default(),
         online: Default::default(),
     });
+    schema::start_search_backfill(&state.db);
     archive::start(&state);
     realtime::start(&state);
     calls::jobs(&state);

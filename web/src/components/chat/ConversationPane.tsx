@@ -1,7 +1,8 @@
+import { LoadingInline, MessageSkeleton } from './ChatLoading.tsx';
 import { ForwardDialog, conversationTitle } from './ChatBasics.tsx';
 import type { CallMedia } from '../../services/chatCallProtocol.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Cloud, Info, MessageCircle, MoreHorizontal, Phone, PhoneCall, Pin, Search, Video } from 'lucide-react';
+import { ArrowLeft, CheckSquare, Cloud, Copy, Forward, Info, MessageCircle, MoreHorizontal, Pencil, Phone, PhoneCall, Pin, Reply, Search, Undo2, Video } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
 import { chatApi, chatBasicsApi, chatError, chatExpressionApi, type ChatConversation, type ChatMessage } from '../../services/chatApi.ts';
 import { parseErpRecordLink, type ErpRecordLink } from '../../services/deepLink.ts';
@@ -24,6 +25,8 @@ import { useConversationHistory } from './useConversationHistory.ts';
 import { VirtualMessages } from './VirtualMessages.tsx';
 import type { ChatOutbox } from './useChatOutbox.ts';
 
+const menuItem = 'flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none';
+
 export function ConversationPane({ row, rows, userId, revision, target, back, latest, initialReply, jump, refresh, outbox, openRecord, startCall }: {
   row: ChatConversation; rows: ChatConversation[]; userId: string; revision: number; target: ChatMessage | null; back: () => void; latest: (reply?: ChatMessage) => void; initialReply: ChatMessage | null;
   jump: (message: ChatMessage) => void; refresh: () => Promise<void>; outbox: ChatOutbox; startCall: (media: CallMedia) => void; openRecord: (record: ErpRecordLink) => void;
@@ -43,6 +46,9 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
   const [menu, setMenu] = useState<string | null>(null);
   const [moreReactions, setMoreReactions] = useState(false);
   const menuAnchor = useRef<HTMLElement>(null);
+  const pointAnchor = useRef<HTMLSpanElement>(null);
+  const menuReturn = useRef<HTMLElement>(null);
+  const [menuAtPoint, setMenuAtPoint] = useState(false);
   const headerAnchor = useRef<HTMLButtonElement>(null);
   const header = useRef<HTMLElement>(null);
   const [contentTab, setContentTab] = useState<ConversationContentKind>('all');
@@ -92,6 +98,7 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
   const byId = useMemo(() => new Map(current.map(message => [message.id, message])), [current]);
   const clientIds = new Set(current.map(message => message.client_id));
   const messages = useMemo(() => messageGroups(current), [current]);
+  const canLoadOlder = history.ready && history.hasOlder && Boolean(messages.length || row.last_message);
   const memberById = useMemo(() => new Map(row.members.map(person => [person.id, person])), [row.members]);
   const currentPin = pinId ? byId.get(pinId) || (pinned?.id === pinId ? pinned : null) : null;
   useEffect(() => {
@@ -139,7 +146,7 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
       history.reloadReactions(message.id);
     } catch (error) { void showAlert(chatError(t, error)); }
   };
-  const closeMenu = () => { setMenu(null); setMoreReactions(false); };
+  const closeMenu = () => { setMenu(null); setMoreReactions(false); (menuReturn.current ?? menuAnchor.current)?.focus({ preventScroll: true }); };
   const flash = (id: string) => {
     if (byId.has(id)) {
       setRevealedMessage({ id });
@@ -162,7 +169,11 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
   const peer = row.kind === 'direct' ? row.members.find(person => person.id !== userId) : undefined;
   const title = conversationTitle(t, row);
   const dial = row.kind === 'direct' && row.member_count === 2 && row.callable_phone && /^[+][1-9][0-9]{1,14}$/.test(row.callable_phone) ? row.callable_phone : null;
-  const names = typing.map(id => row.members.find(person => person.id === id)?.name).filter(Boolean).join(', ');
+  const typists = typing.flatMap(id => row.members.filter(person => person.id === id));
+  const [previousTyping, setPreviousTyping] = useState<string[]>([]);
+  useEffect(() => { if (typing.length) setPreviousTyping(typing); }, [typing]);
+  const shownTypists = typists.length ? typists : previousTyping.flatMap(id => row.members.filter(person => person.id === id));
+  const firstTypist = shownTypists[0];
 
   return <section data-chat-pane className="flex h-full min-h-0 min-w-0 flex-col bg-white" aria-label={conversationTitle(t, row)}>
     <header ref={header} className="flex shrink-0 items-center gap-0.5 border-b border-slate-200 bg-white px-1 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:gap-1 sm:px-3">
@@ -211,26 +222,30 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
       ))}>{t('chat.copy')}</button>
       <button type="button" className={actionButton} onClick={() => setSelection([])}>{t('common.cancel')}</button>
     </div>}
-    {target && <button type="button" className={actionButton + ' m-2 shrink-0 self-end'} onClick={() => latest()}>{t('chat.backToLatest')}</button>}
-    <div ref={history.timeline} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-2 pb-3 sm:px-5 [overflow-anchor:none]" onScroll={event => {
+    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={history.timeline} className={'relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-2 sm:px-5 [overflow-anchor:none] ' + (typists.length ? 'pb-9' : 'pb-3')} onScroll={event => {
       const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
       const bottom = scrollHeight - scrollTop - clientHeight < 80;
       history.atBottom.current = bottom;
       setNearBottom(bottom);
-      if (scrollTop <= 48 && !history.olderError) void history.loadOlder();
+      if (scrollTop <= 48 && canLoadOlder && !history.olderError) void history.loadOlder();
     }}>
       <div>
         <div className="flex justify-center pt-2">
-          {history.ready && history.hasOlder && <button className="min-h-11 rounded-full px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100" disabled={history.olderBusy} onClick={() => void history.loadOlder()}>
-            {t(history.olderBusy ? 'chat.loading' : 'chat.older')}
+          {history.olderBusy ? <LoadingInline className="min-h-11" /> : canLoadOlder && <button type="button"
+            className="min-h-11 rounded-full px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100" onClick={() => void history.loadOlder()}>
+            {t('chat.older')}
           </button>}
         </div>
         {history.error != null || history.olderError != null ? <div className="space-y-1 py-2 text-center text-sm" role="alert">
           <p>{chatError(t, history.error ?? history.olderError)}</p>
           <button type="button" className={actionButton} onClick={history.olderError ? () => void history.loadOlder() : history.reload}>{t('chat.retry')}</button>
-        </div> : !history.ready || !messages.length ? <div className="px-4 py-10 text-center text-sm text-slate-600">
-          {history.ready && <MessageCircle size={30} className="mx-auto mb-3" aria-hidden="true" />}
-          <p>{t(history.ready ? 'chat.noMessages' : 'chat.loading')}</p>
+        </div> : !history.ready ? <MessageSkeleton /> : !messages.length && !pending.length ? <div className="px-4 py-12 text-center sm:py-16">
+          <div className="mx-auto mb-3 flex size-14 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600">
+            <MessageCircle className="size-7" aria-hidden="true" />
+          </div>
+          <p className="text-sm font-semibold text-slate-900 sm:text-base">{t('chat.noMessages')}</p>
+          {posting && !target && <p className="mt-1 text-sm text-slate-600">{t('chat.sayHello')}</p>}
         </div> : null}
         <VirtualMessages live={history.ready && !target} rows={messages} timeline={history.timeline} atBottom={history.atBottom} targetId={target?.id} reveal={revealedMessage}
           render={({ message, newDay, newGroup }) => <>
@@ -241,7 +256,15 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
             selected={selection.includes(message.id)} toggleSelection={selection.length && !message.recalled_at &&
               !['system', 'call'].includes(message.kind) ? () => toggle(message.id) : undefined}
             members={row.members} canClosePoll={pinAdmin || message.sender_id === userId}
-            openMenu={anchor => { menuAnchor.current = anchor; setMoreReactions(false); setMenu(message.id); }} react={emoji => void react(message, emoji)} flash={flash} openRecord={openRecord} />
+            openMenu={(anchor, point) => {
+              const bubble = anchor.closest('[data-message-row]')?.querySelector<HTMLElement>('[data-message-bubble]') ?? anchor;
+              const spot = pointAnchor.current;
+              if (point && spot) { spot.style.left = point.x + 'px'; spot.style.top = point.y + 'px'; }
+              menuAnchor.current = point && spot ? spot : bubble;
+              menuReturn.current = bubble;
+              setMenuAtPoint(!!point && !!spot);
+              setMoreReactions(false); setMenu(message.id);
+            }} react={emoji => void react(message, emoji)} flash={flash} openRecord={openRecord} />
         </>} />
         {!target && pending.filter(entry => !clientIds.has(entry.id)).map(entry => <div key={entry.id} className="mt-2 ml-auto w-fit max-w-[83%] rounded-2xl chat-chrome-fill px-3 py-2 text-sm text-white [overflow-wrap:anywhere]">
           <p className="whitespace-pre-wrap">{entry.draft.body || (entry.draft.stickerId ? t('chat.sticker') : entry.gifToken ? t('chat.gif') : entry.draft.poll?.question ?? (entry.draft.waveform ? t('chat.voiceMessage') : ''))}</p>
@@ -255,8 +278,20 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
         </div>)}
       </div>
     </div>
-    {!nearBottom && !target && <button type="button" className={actionButton + ' mx-2 mb-1 self-end'} onClick={history.jumpBottom}>{t('chat.backToLatest')}</button>}
-    {names && <p className="shrink-0 truncate px-3 py-1 text-xs text-slate-600" role="status">{t('chat.typing', { name: names })}</p>}
+    {(target || !nearBottom) && <button type="button" className={actionButton + ' absolute bottom-3 right-3 z-10 bg-white shadow-md sm:right-6'}
+      onClick={target ? () => latest() : history.jumpBottom}>{t('chat.backToLatest')}</button>}
+    <div className="pointer-events-none absolute bottom-1 left-2 z-10 flex max-w-[60%] items-center sm:left-5" role="status">
+      <div className={'flex min-w-0 items-center gap-2 transition-opacity motion-reduce:transition-none ' + (typists.length ? 'opacity-100' : 'opacity-0')} aria-hidden={!typists.length}>
+        {firstTypist && <>
+          <div className="flex items-center gap-1.5 rounded-full bg-white pr-2 shadow-sm">
+            <ChatAvatar id={firstTypist.id} name={firstTypist.name} source={firstTypist.avatar} small />
+            {[0, 1, 2].map(index => <span key={index} aria-hidden="true" className="chat-typing-dot size-1 rounded-full bg-slate-500" style={{ animationDelay: index * 120 + 'ms' }} />)}
+          </div>
+          <span className="truncate text-xs text-slate-600">{shownTypists.length > 2 ? t('chat.typingCount', { n: shownTypists.length }) : t('chat.typing', { name: shownTypists.map(person => person.name).join(', ') })}</span>
+        </>}
+      </div>
+    </div>
+    </div>
     {!posting && <p className="shrink-0 border-t border-slate-200 p-2 text-center text-xs text-slate-600">{t('chat.channelReadOnly')}</p>}
     </>}
     {!target && posting && <div className="shrink-0" hidden={!!editing}><Composer row={row} userId={userId} hasBots={row.members.some(person => person.is_bot && !person.retired)} group={row.kind !== 'direct'} reply={reply} cancelReply={() => setReply(null)}
@@ -284,41 +319,42 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
       </div>
     </ExpressionPanel>}
     {info && <ConversationInfo revision={revision} row={row} userId={userId} refresh={refresh} onClose={() => setInfo(false)} leave={() => { setInfo(false); back(); }} />}
-    {search && <MessageSearch conv={row.id} onClose={() => setSearch(false)} open={message => { setSearch(false); jump(message); }} />}
+    {search && <MessageSearch conv={row.id} members={row.members} titles={new Map([[row.id, title]])} onClose={() => setSearch(false)} open={message => { setSearch(false); jump(message); }} />}
     {forward && <ForwardDialog rows={rows} source={row.id} ids={forward} close={() => setForward(undefined)}
       sent={() => { setForward(undefined); setSelection([]); history.reload(); void refresh(); }} />}
-    {actionable && <ExpressionPanel title={t('chat.actions')} anchor={menuAnchor} widthRem={24} compact close={closeMenu}>
-      <div data-sheet-scroll className="grid gap-1 p-3" aria-label={t('chat.actions')}>
+    <span ref={pointAnchor} aria-hidden="true" className="pointer-events-none fixed size-0" />
+    {actionable && <ExpressionPanel key={actionable.id} title={t('chat.actions')} anchor={menuAnchor} widthRem={moreReactions ? 22 : 15} alignEnd={!menuAtPoint && actionable.sender_id === userId} floating arrow={!menuAtPoint} dismissOnScroll compact close={closeMenu}>
+      <div className="grid gap-0.5" aria-label={t('chat.actions')}>
         {!actionable.archived && !actionable.recalled_at &&
           (moreReactions ? <EmojiPicker reaction select={emoji => { closeMenu(); void react(actionable, emoji); }} />
             : <ReactionShortcuts react={emoji => { closeMenu(); void react(actionable, emoji); }} more={() => setMoreReactions(true)} />)}
         {!moreReactions && <>
-          {posting && !actionable.recalled_at && <button className={actionButton} onClick={() => { setReply(actionable); setMenu(null); if (target) latest(actionable); }}>{t('chat.reply')}</button>}
-          {!actionable.recalled_at && actionable.body && <button className={actionButton} onClick={() => {
+          {posting && !actionable.recalled_at && <button className={menuItem} onClick={() => { setReply(actionable); setMenu(null); if (target) latest(actionable); }}><Reply size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.reply')}</button>}
+          {!actionable.recalled_at && actionable.body && <button className={menuItem} onClick={() => {
             closeMenu();
             void guard(() => navigator.clipboard.writeText(actionable.body));
-          }}>{t('chat.copy')}</button>}
-          {editAllowed && actionable.body && <button className={actionButton} onClick={() => {
+          }}><Copy size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.copy')}</button>}
+          {editAllowed && actionable.body && <button className={menuItem} onClick={() => {
             closeMenu();
             setEditing(actionable);
-          }}>{t('chat.edit')}</button>}
-          {editAllowed && <button className={actionButton} onClick={() => {
+          }}><Pencil size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.edit')}</button>}
+          {editAllowed && <button className={menuItem} onClick={() => {
             closeMenu();
             void (async () => { if (await showConfirm(t('chat.confirmRecall'))) await guard(() => chatApi.recall(actionable.id)); })();
-          }}>{t('chat.recall')}</button>}
+          }}><Undo2 size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.recall')}</button>}
           {!actionable.recalled_at && !['call', 'system'].includes(actionable.kind) && <>
-            <button type="button" className={actionButton} onClick={() => { closeMenu(); setForward([actionable.id]); }}>{t('chat.forward')}</button>
-            <button type="button" className={actionButton} onClick={() => { closeMenu(); setSelection([actionable.id]); }}>{t('chat.selectMessage')}</button>
-            <button type="button" className={actionButton} onClick={() => {
+            <button type="button" className={menuItem} onClick={() => { closeMenu(); setForward([actionable.id]); }}><Forward size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.forward')}</button>
+            <button type="button" className={menuItem} onClick={() => { closeMenu(); setSelection([actionable.id]); }}><CheckSquare size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.selectMessage')}</button>
+            <button type="button" className={menuItem} onClick={() => {
               closeMenu();
               void guard(async () => chatBasicsApi.forward(row.id, (await chatBasicsApi.saved()).id, [actionable.id]));
-            }}>{t('chat.saveMessage')}</button>
+            }}><Cloud size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t('chat.saveMessage')}</button>
           </>}
-          {pinAdmin && !actionable.recalled_at && <button className={actionButton} onClick={() => {
+          {pinAdmin && !actionable.recalled_at && <button className={menuItem} onClick={() => {
             closeMenu();
             void guard(() => chatBasicsApi.pin(row.id, actionable.id, !pins.includes(actionable.id)));
-          }}>{t(pins.includes(actionable.id) ? 'chat.unpinMessage' : 'chat.pinMessage')}</button>}
-          {actionable.sender_id === userId && Boolean(actionable.read_count) && <p className="px-2 py-1 text-xs [overflow-wrap:anywhere]">
+          }}><Pin size={16} aria-hidden="true" className="shrink-0 text-slate-500" />{t(pins.includes(actionable.id) ? 'chat.unpinMessage' : 'chat.pinMessage')}</button>}
+          {actionable.sender_id === userId && Boolean(actionable.read_count) && <p className="mt-1 border-t border-slate-200 px-2.5 pt-1.5 text-xs text-slate-600 [overflow-wrap:anywhere]">
             {t('chat.seenCount', { n: actionable.read_count! })}
             {actionable.read_by?.length ? <span className="block">{actionable.read_by.map(person => person.name).join(', ')}</span> : null}
           </p>}

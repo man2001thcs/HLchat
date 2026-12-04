@@ -17,9 +17,9 @@ while (($#)); do
       cat <<'HELP'
 Dùng: ./deploy/deploy-test-vm.sh [-t TAG] [--skip-check] [--build-only]
 Tag mặc định là test-YYYYMMDD-HHMM.
---skip-check bỏ qua cargo test và npm test -w web.
+--skip-check bỏ qua cargo test và npm test cho web, Office bot.
 --build-only kiểm tra và build cục bộ, không kết nối VM.
-HLCHAT_SERVER_REPO và HLCHAT_WEB_REPO đổi tên repo image.
+HLCHAT_SERVER_REPO, HLCHAT_WEB_REPO và HLCHAT_OFFICE_BOT_REPO đổi tên repo image.
 Deploy đọc VM_HOST, VM_USER, VM_PASSWORD, VM_DEPLOY_FOLDER từ môi trường
 hoặc các dòng gán tương ứng trong ~/.bashrc.
 Server mới tự chạy DDL trên npc_chat.
@@ -32,15 +32,17 @@ done
 [[ $tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die "Tag Docker không hợp lệ"
 server_image="${HLCHAT_SERVER_REPO:-hlchat-server}:$tag"
 web_image="${HLCHAT_WEB_REPO:-hlchat-web}:$tag"
+office_image="${HLCHAT_OFFICE_BOT_REPO:-hlchat-office-bot}:$tag"
 
 if ((check)); then
   CARGO_HOME=/tmp/hl-r2-cargo cargo test --locked --manifest-path server-rs/Cargo.toml
-  npm test -w web
+  npm test -w web -w @hlchat/office-bot
 fi
 
 docker build -t "$server_image" server-rs
 docker build -t "$web_image" -f web/Dockerfile .
-docker image inspect --format '{{index .RepoTags 0}} {{.Size}} bytes' "$server_image" "$web_image"
+docker build -t "$office_image" -f bots/office/Dockerfile .
+docker image inspect --format '{{index .RepoTags 0}} {{.Size}} bytes' "$server_image" "$web_image" "$office_image"
 if ((build_only)); then
   printf 'Đã build cục bộ tag %s.\n' "$tag"
   exit 0
@@ -87,7 +89,7 @@ remote "cd $remote_dir && test -f .env.images && test -x $erp_script && docker c
 remote "cd $remote_dir && grep -Eq '^[[:space:]]*chat-web-image[[:space:]]*\)' $erp_script" \
   || die "ERP trên VM chưa hỗ trợ chat-web-image. Cập nhật deploy-images.sh và compose ERP trước khi deploy HLchat."
 
-for image in "$server_image" "$web_image"; do
+for image in "$server_image" "$web_image" "$office_image"; do
   # Image Id khác nhau giữa kho containerd (máy build) và kho cổ điển (VM) → so danh sách lớp RootFS.
   local_id=$(docker image inspect -f '{{json .RootFS.Layers}}' "$image")
   remote_image=$(quote "$image")
@@ -101,16 +103,25 @@ for image in "$server_image" "$web_image"; do
     || die "Image trên VM không khớp sau khi chép: $image"
 done
 
+office_env="OFFICE_BOT_IMAGE=$(quote "$office_image")"
 printf 'Server mới tự chạy DDL trên npc_chat.\n'
-remote "cd $remote_dir && ENV_FILE=.env.images $erp_script chat-image $(quote "$server_image")" \
+remote "cd $remote_dir && $office_env ENV_FILE=.env.images $erp_script chat-image $(quote "$server_image")" \
   || die "Tag $tag: ERP không triển khai được server chat."
-remote "cd $remote_dir && ENV_FILE=.env.images $erp_script chat-web-image $(quote "$web_image")" \
+remote "cd $remote_dir && $office_env ENV_FILE=.env.images $erp_script chat-web-image $(quote "$web_image")" \
   || die "Tag $tag: ERP không triển khai được web chat sau khi đã cập nhật server."
+
+# ERP deploy-images.sh mới có lệnh office-bot-image (đặt OFFICE_BOT_IMAGE vào .env.images + bật profile office) – bản cũ thì bỏ qua.
+if remote "cd $remote_dir && grep -q 'office-bot-image)' $erp_script"; then
+  remote "cd $remote_dir && ENV_FILE=.env.images $erp_script office-bot-image $(quote "$office_image")" \
+    || die "Tag $tag: không triển khai được Office bot."
+else
+  printf 'Cảnh báo: deploy-images.sh trên VM chưa có lệnh office-bot-image, bỏ qua bước chạy bot.\n' >&2
+fi
 
 printf 'Đang chờ chat /readyz.\n'
 ready_cmd='docker compose --env-file .env.images -f deploy/compose/docker-compose.images.yml exec -T backend-chat curl -fsS --max-time 3 http://127.0.0.1:17656/readyz'
 for ((attempt=1; attempt<=40; attempt++)); do
-  if remote "cd $remote_dir && $ready_cmd" >/dev/null 2>&1; then
+  if remote "cd $remote_dir && $office_env $ready_cmd" >/dev/null 2>&1; then
     printf 'Đã deploy tag %s. Chat /readyz đạt.\n' "$tag"
     exit 0
   fi

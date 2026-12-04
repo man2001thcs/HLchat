@@ -77,6 +77,19 @@ export const chatExpressionApi = {
 };
 
 export interface ChatAttachment { id: string; file_name: string; mime_type: string; file_size: number; duration?: number }
+export type ChatSearchKind = 'file' | 'image' | 'link';
+export interface ChatSearchParams {
+  q?: string;
+  includeArchive?: boolean;
+  conversationId?: string;
+  from?: string;
+  since?: string;
+  until?: string;
+  kind?: ChatSearchKind;
+  before?: string;
+  limit?: number;
+}
+
 export interface ChatMessage {
   id: string;
   seq: string;
@@ -150,8 +163,14 @@ const errorKeys = {
   CHAT_EDIT_EXPIRED: 'chat.editExpired',
   CHAT_RATE_LIMIT: 'chat.rateLimit',
   CHAT_INVALID: 'chat.invalid',
+  CHAT_AVATAR_FILE: 'chat.avatarFileRule',
+  CHAT_BOT_USERNAME_TAKEN: 'chat.botUsernameTaken',
+  CHAT_STICKER_EMOJI_INVALID: 'chat.stickerEmojiRequired',
+  CHAT_STICKER_PACK_FULL: 'chat.stickerPackFull',
   CHAT_DEPARTMENT_MANAGED: 'chat.departmentManaged',
   CHAT_NOT_FOUND: 'chat.notFound',
+  SEARCH_EMPTY: 'chat.searchEmpty',
+  SEARCH_BAD_FILTER: 'chat.searchBadFilter',
 } as const;
 
 export function chatError(t: TFn, error: unknown) {
@@ -403,10 +422,14 @@ export const chatApi = {
   read: (id: string, seq: string) => request<{ last_read_seq: string }>(conv(id) + '/read', 'POST', { seq }),
   typing: (id: string) => request(conv(id) + '/typing', 'POST'),
   users: (q: string, signal: AbortSignal, offset = 0) => request<{ users: ChatPerson[] }>('/users?' + new URLSearchParams({ q, offset: String(offset) }), 'GET', undefined, signal),
-  search: (q: string, includeArchive: boolean, conversationId?: string, signal?: AbortSignal) =>
-    request<{ messages: ChatMessage[] }>('/search?' + new URLSearchParams({
-      q, includeArchive: includeArchive ? '1' : '0', ...(conversationId ? { conversationId } : {}),
-    }), 'GET', undefined, signal),
+  search: ({ includeArchive, ...options }: ChatSearchParams, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    if (includeArchive) params.set('includeArchive', '1');
+    return request<{ messages: ChatMessage[]; nextBefore: string | null }>('/search?' + params, 'GET', undefined, signal);
+  },
   conversationContent: (id: string, kind: ConversationContentKind, q: string, before: string, signal: AbortSignal) =>
     request<ConversationContentPage>(conv(id) + '/attachments?' + new URLSearchParams({ kind, q, before, limit: '30' }), 'GET', undefined, signal),
   async attachment(id: string, signal?: AbortSignal) {

@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useT } from '../../i18n/index.ts';
 import { chatApi, chatAuthApi, chatBasicsApi, chatError, type ChatConversation, type ChatMessage,
@@ -88,7 +89,7 @@ export function ChatDirectory({ userId, close, open }: {
       <input className={field} maxLength={200} value={query} placeholder={t('chat.findPeople')} aria-label={t('chat.findPeople')} onChange={event => {
         setOffset(0); setReady(false); setError(null); setQuery(event.target.value);
       }} />
-      {error != null ? <p role="alert" className="text-sm">{chatError(t, error)}</p> : !ready ? <p className="text-sm">{t('chat.loading')}</p> :
+      {error != null ? <p role="alert" className="text-sm">{chatError(t, error)}</p> : !ready ? <LoadingInline /> :
         <ul className="divide-y divide-slate-200">{rows.filter(person => person.id !== userId && !person.retired).map(person => <li key={person.id}>
           <button type="button" className="flex min-h-10 w-full min-w-0 items-center gap-2 px-1 py-2 text-left text-sm hover:bg-slate-100" disabled={busy}
             onClick={() => void run(async () => setProfile(await chatBasicsApi.profile(person.id)))}>
@@ -123,7 +124,7 @@ export function ChannelDirectory({ close, open }: { close: () => void; open: (id
         placeholder={t('chat.channelName')} aria-label={t('chat.channelName')} />
       <button type="submit" className={actionButton} disabled={busy || !title.trim()}>{t('chat.createChannel')}</button>
     </form>}
-    {!rows?.length && <p className="text-sm">{t(rows ? 'chat.noChannels' : 'chat.loading')}</p>}
+    {!rows?.length && (rows ? <p className="text-sm">{t('chat.noChannels')}</p> : <LoadingInline />)}
     <ul className="divide-y divide-slate-200">{rows?.map(row => <li key={row.id} className="flex items-center gap-2 py-2">
       <span className="min-w-0 flex-1 break-words text-sm">{row.title}</span>
       <button type="button" className={actionButton + ' shrink-0'} disabled={busy} onClick={() => void run(async () => {
@@ -140,7 +141,7 @@ export function MentionInbox({ close, open }: { close: () => void; open: (messag
   const [rows, setRows] = useState<ChatMessage[]>();
   useEffect(() => { void run(async () => setRows((await chatBasicsApi.mentions()).messages)); }, []);
   return <Modal title={t('chat.mentions')} onClose={close}>
-    {!rows?.length && <p className="text-sm">{t(rows ? 'chat.noMentions' : 'chat.loading')}</p>}
+    {!rows?.length && (rows ? <p className="text-sm">{t('chat.noMentions')}</p> : <LoadingInline />)}
     {rows?.map(message => <button key={message.id} type="button" className={actionButton + ' block w-full break-words py-2 text-left'}
       onClick={() => open(message)}>
       <span className="block font-semibold">{message.sender_name}</span>
@@ -164,7 +165,7 @@ export function ChatPrivacySettings() {
   const section = (title: string, content: ReactNode) => <section className="space-y-2">
     <h3 className="text-sm font-bold sm:text-base">{title}</h3>{content}
   </section>;
-  if (!privacy) return busy ? <p className="text-sm">{t('chat.loading')}</p> : null;
+  if (!privacy) return busy ? <LoadingInline /> : null;
   return <>
     {section(t('chat.privacy'), <div className="space-y-2">
       {(['last_seen', 'calls'] as const).map(key => <label key={key} className="block text-sm">

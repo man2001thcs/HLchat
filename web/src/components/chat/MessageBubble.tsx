@@ -11,9 +11,7 @@ import { ChatLinkCard } from './ChatLinkCard.tsx';
 import { ChatMedia } from './ChatMedia.tsx';
 import { PollCard } from './ChatPoll.tsx';
 import { VoicePlayer } from './ChatVoice.tsx';
-import { EmojiPicker } from './EmojiPicker.tsx';
-import { ExpressionPanel } from './ExpressionPicker.tsx';
-import { ReactionChips, ReactionShortcuts, StickerImage } from './MessageReactions.tsx';
+import { ReactionChips, StickerImage } from './MessageReactions.tsx';
 import { messageText } from './chatModel.ts';
 
 function MessageQuote({ id, conversation, revision, loaded, open }: {
@@ -53,11 +51,9 @@ function MessageQuote({ id, conversation, revision, loaded, open }: {
 export function MessageBubble({ message, revision, avatar, mine, startGroup, quoted, highlight, openMenu, openRecord, flash, callBack, react, selected, toggleSelection, members, canClosePoll }: {
   message: ChatMessage; revision: number; avatar?: string | null; mine: boolean; startGroup: boolean; quoted?: ChatMessage;
   selected?: boolean; toggleSelection?: () => void; members: ChatConversation['members']; canClosePoll: boolean;
-  highlight: boolean; openMenu: (anchor: HTMLElement) => void; openRecord: (record: ErpRecordLink) => void; flash: (id: string) => void; callBack?: () => void; react: (emoji: string) => void;
+  highlight: boolean; openMenu: (anchor: HTMLElement, point?: { x: number; y: number }) => void; openRecord: (record: ErpRecordLink) => void; flash: (id: string) => void; callBack?: () => void; react: (emoji: string) => void;
 }) {
   const t = useT();
-  const [more, setMore] = useState(false);
-  const toolbar = useRef<HTMLDivElement>(null);
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const cancel = () => { if (press.current) clearTimeout(press.current.timer); press.current = null; };
   useEffect(() => cancel, []);
@@ -82,7 +78,7 @@ export function MessageBubble({ message, revision, avatar, mine, startGroup, quo
   const sticker = message.kind === 'sticker' && !message.recalled_at ? message.sticker : null;
   const name = message.sender_name || t('chat.unnamed');
   const seen = Boolean(message.read_count);
-  return <article id={'chat-message-' + message.id}
+  return <article data-message-row id={'chat-message-' + message.id}
     className={'group relative flex min-w-0 items-start gap-1.5 ' + (mine ? 'justify-end ' : 'justify-start ') + (startGroup ? 'mt-3' : 'mt-1') + (selected ? ' rounded-lg bg-sky-100' : '')}
     onPointerDown={event => {
       if (event.pointerType === 'mouse' || (event.target as HTMLElement).closest('button,a')) return;
@@ -92,7 +88,7 @@ export function MessageBubble({ message, revision, avatar, mine, startGroup, quo
     }}
     onPointerMove={event => { if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) cancel(); }}
     onPointerCancel={cancel} onPointerUp={cancel} onPointerLeave={cancel}
-    onContextMenu={event => { if (!(event.target as HTMLElement).closest('a,button')) { event.preventDefault(); cancel(); openMenu(event.currentTarget); } }}>
+    onContextMenu={event => { if (!(event.target as HTMLElement).closest('a,button')) { event.preventDefault(); cancel(); openMenu(event.currentTarget, { x: event.clientX, y: event.clientY }); } }}>
     {toggleSelection && <button type="button" aria-label={t('chat.selectMessage')} aria-pressed={!!selected}
       className={iconButton} onClick={toggleSelection}>{selected ? '✓' : '○'}</button>}
     {!mine && <span className="mt-0.5 grid w-7 shrink-0 place-items-center text-xs font-semibold" aria-hidden="true">
@@ -100,14 +96,7 @@ export function MessageBubble({ message, revision, avatar, mine, startGroup, quo
     </span>}
     {mine && !toggleSelection && <button type="button" className={iconButton + ' self-end text-slate-600'} aria-label={t('chat.actions')} onClick={event => openMenu(event.currentTarget)}><MoreHorizontal size={16} /></button>}
     <div className={'min-w-0 max-w-[78%] sm:max-w-[72%] ' + (message.kind === 'voice' ? ' w-64' : '') + (mine ? ' text-right' : '')}>
-      {canReact && <div ref={toolbar} className={'absolute top-0 z-10 hidden -translate-y-[80%] max-w-full rounded-xl border border-slate-200 bg-white p-1 text-slate-900 shadow-md '
-        + (mine ? 'right-0 ' : 'left-0 ') + (more ? 'md:block' : 'md:group-hover:block md:group-focus-within:block')}>
-        <ReactionShortcuts react={react} more={() => setMore(true)} />
-        {more && <ExpressionPanel title={t('chat.reactions')} close={() => setMore(false)} anchor={toolbar} alignEnd={mine}>
-          <EmojiPicker reaction select={emoji => { setMore(false); react(emoji); }} />
-        </ExpressionPanel>}
-      </div>}
-      <div className={'rounded-2xl text-left text-sm [overflow-wrap:anywhere] '
+      <div data-message-bubble tabIndex={-1} className={'rounded-2xl text-left text-sm [overflow-wrap:anywhere] '
         + (sticker ? 'text-slate-900 ' : 'px-3 py-2 ' + (mine ? 'rounded-br-sm chat-chrome-fill text-white ' : 'rounded-bl-sm bg-slate-100 text-slate-900 '))
         + (highlight ? 'ring-2 ring-sky-500' : '')}>
         {!mine && (startGroup || message.via_bot_id) && <p className="mb-0.5 text-xs font-bold">

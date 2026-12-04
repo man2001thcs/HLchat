@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link2, StickyNote } from 'lucide-react';
 import { useT } from '../../i18n/index.ts';
@@ -64,7 +65,7 @@ export function ConversationContent({ id, kind, revision = 0 }: { id: string; ki
   return <div className="min-w-0 overflow-x-clip"><div ref={content} className="min-w-0 space-y-2">
     <input type="search" className={field} value={q} maxLength={200} aria-label={searchLabel} placeholder={searchLabel}
       onChange={event => setQuery(event.target.value)} />
-    {busy && <p role="status" className="text-sm text-slate-600">{t('chat.loading')}</p>}
+    {busy && <LoadingInline />}
     {error != null && <div role="alert" className="space-y-2 text-sm text-rose-700">
       <p>{chatError(t, error)}</p>
       <button type="button" className={actionButton} onClick={() => void load(page?.next_before ?? '')}>{t('chat.retry')}</button>

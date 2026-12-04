@@ -1,6 +1,6 @@
 # Danh mục route HLchat và ca hợp đồng
 
-Có **150 cặp method/path tường minh**, gồm **107 HTTP ngoài Bot API**, **1 WebSocket upgrade** và **42 cặp cho 21 lệnh Bot API**. Đường dẫn dùng tiền tố `/chat-api`, trừ `/healthz` và `/readyz`.
+Có **153 cặp method/path tường minh**, gồm **107 HTTP ngoài Bot API**, **1 WebSocket upgrade**, **44 cặp cho 22 lệnh Bot API** và **1 đường tải tệp bot**. Đường dẫn dùng tiền tố `/chat-api`, trừ `/healthz` và `/readyz`.
 
 Express cũng đáp ứng HEAD kế thừa từ GET, OPTIONS tự sinh và dấu gạch chéo cuối ở router HTTP. Các biến thể tự động này dùng chung đăng ký và nằm ngoài số đếm. Hai dạng `bot<token>` và `bot/<token>` dùng chung một biểu thức đăng ký. Ca J kiểm cả hai dạng với `getMe`.
 
@@ -56,7 +56,7 @@ Tệp tải xuống qua `GET /attachments/:id`.
 | `GET /messages/:id` | R1 · E + quyền R1 |  |
 | `PATCH /messages/:id` | R1 · E + quyền R1 |  |
 | `GET /readyz` | R1 · A + [outage](tests/readiness-outage.test.mjs) | 503 với `ready: false` khi DB tạm ngắt |
-| `GET /search` | R1 · E + quyền R1 |  |
+| `GET /search` | R1 · E + quyền R1 | Tiền tố không dấu trong nội dung và tên tệp. `q`, `conversationId`, `from`, `since`, `until`, `kind` (file/image/link), `before`, `limit` (30, tối đa 50), `includeArchive=1` (trang đầu). Ngày ISO theo giờ Việt Nam, gồm hết ngày `until`. Trả `{ messages, nextBefore }`. Lỗi 400 `SEARCH_EMPTY` / `SEARCH_BAD_FILTER`. |
 | `GET /settings` | R1 · H + quyền R1 |  |
 | `PUT /settings` | R1 · H + quyền R1 |  |
 | `GET /users` | R1 · H + quyền R1 |  |
@@ -168,8 +168,11 @@ Mỗi lệnh trong bảng có một dòng cho GET và POST. Ca từ chối của
 | `POST /bot<token>/getMyCommands` | R2 · K + token sai |  |
 | `GET /bot<token>/setMyCommands` | R2 · K + token sai |  |
 | `POST /bot<token>/setMyCommands` | R2 · K + token sai |  |
+| `GET /bot<token>/getFile` | R2 · token sai | |
+| `POST /bot<token>/getFile` | R2 · tệp bot | 404 ngoài hội thoại |
+| `GET /file/bot<token>/<file_path>` | R2 · tệp bot | Luồng tệp, 404 khi sai chữ ký, sai bot hoặc hết hạn |
 | `GET /bot<token>/sendChatAction` | R2 · K + token sai |  |
-| `POST /bot<token>/sendChatAction` | R2 · K + token sai |  |
+| `POST /bot<token>/sendChatAction` | R2 · K + token sai + tệp bot | `typing`, `upload_document` |
 | `GET /bot<token>/answerCallbackQuery` | R2 · K + token sai |  |
 | `POST /bot<token>/answerCallbackQuery` | R2 · K + token sai |  |
 | `GET /bot<token>/sendSticker` | R2 · V + token sai | Dùng pack hoạt động tạo qua API |

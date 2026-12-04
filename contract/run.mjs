@@ -14,8 +14,11 @@ try {
   const directory = join(root, 'contract/tests');
   const groups = group === 'all' ? ['r1', 'r2', 'r3'] : [group];
   const entries = (await readdir(directory)).sort();
-  process.exitCode = await withServer(async ({ testEnv, signal, database, directory: storage, withoutDatabase }) => {
-    if (groups.includes('r1')) testEnv.CONTRACT_R1_FIXTURE = await seedR1(database, storage, testEnv.CONTRACT_JWT_SECRET);
+  process.exitCode = await withServer(async ({ testEnv, signal, database, directory: storage, restartServer, withoutDatabase }) => {
+    if (groups.includes('r1')) {
+      testEnv.CONTRACT_R1_FIXTURE = await seedR1(database, storage, testEnv.CONTRACT_JWT_SECRET);
+      await restartServer();
+    }
     if (groups.includes('r3')) testEnv.CONTRACT_PREVIEW_URL = await seedPreview(database);
     let status = 0;
     async function runTests(files) {

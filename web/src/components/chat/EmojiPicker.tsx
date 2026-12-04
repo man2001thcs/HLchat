@@ -1,3 +1,4 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useT } from '../../i18n/index.ts';
 import { actionButton, field, iconButton } from './Composer.tsx';
@@ -15,7 +16,7 @@ function readRecent(): string[] {
 
 const EmojiGrid = lazy(async () => {
   const { default: data } = await import('./emoji/emojiData.ts');
-  return { default: function EmojiGrid({ select, reaction }: { select: (value: string) => void; reaction: boolean }) {
+  return { default: function EmojiGrid({ select, maxBytes }: { select: (value: string) => void; maxBytes: number }) {
     const t = useT();
     const [label, setLabel] = useState('');
     const [query, setQuery] = useState('');
@@ -38,7 +39,7 @@ const EmojiGrid = lazy(async () => {
       setVariants(null);
       select(glyph);
     };
-    const valid = (glyph: string) => !reaction || bytes.encode(glyph).length <= 16;
+    const valid = (glyph: string) => bytes.encode(glyph).length <= maxBytes;
     return <div className="space-y-2">
       <input className={field} type="search" onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} value={query} placeholder={t('chat.emojiSearch')} aria-label={t('chat.emojiSearch')}
         onChange={event => { setQuery(event.target.value); setLimit(240); setVariants(null); }} />
@@ -50,7 +51,7 @@ const EmojiGrid = lazy(async () => {
         </section>}
         <nav className="flex gap-1 overflow-x-auto" data-no-swipe aria-label={t('chat.emoji')}>
           {categories.map((key, index) => <button key={key} type="button" aria-pressed={category === index}
-            className={'min-h-[44px] shrink-0 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 ' + (category === index ? 'bg-slate-100' : '')}
+            className={'min-h-11 shrink-0 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-100 ' + (category === index ? 'bg-slate-100' : '')}
             onClick={() => { setCategory(index); setLimit(240); setVariants(null); }}>{t(`chat.emojiGroups.${key}`)}</button>)}
         </nav>
       </>}
@@ -76,7 +77,7 @@ const EmojiGrid = lazy(async () => {
   } };
 });
 
-export function EmojiPicker({ select, reaction = false }: { select: (value: string) => void; reaction?: boolean }) {
+export function EmojiPicker({ select, reaction = false, maxBytes = reaction ? 16 : Infinity }: { select: (value: string) => void; reaction?: boolean; maxBytes?: number }) {
   const t = useT();
-  return <Suspense fallback={<p className="text-sm" role="status">{t('chat.loading')}</p>}><EmojiGrid select={select} reaction={reaction} /></Suspense>;
+  return <Suspense fallback={<LoadingInline />}><EmojiGrid select={select} maxBytes={maxBytes} /></Suspense>;
 }

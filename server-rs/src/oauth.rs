@@ -166,9 +166,9 @@ async fn department_message(
     body.push_str(suffix);
     let message = id();
     sqlx::query("WITH seq AS (UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$2 RETURNING max_seq)
-        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,search,created_at)
-        SELECT $1,$2,max_seq,'system',$3,to_tsvector('simple',$4),clock_timestamp() FROM seq")
-        .bind(&message).bind(conv).bind(&body).bind(normalized(&body)).execute(&mut *db).await?;
+        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,search,search_v,created_at)
+        SELECT $1,$2,max_seq,'system',$3,chat_search_vector($3,NULL),2,clock_timestamp() FROM seq")
+        .bind(&message).bind(conv).bind(&body).execute(&mut *db).await?;
     crate::db::last_message(db, &message).await
 }
 

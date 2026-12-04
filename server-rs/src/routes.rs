@@ -380,6 +380,22 @@ async fn fallback(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
+    if request.method() == Method::GET
+        && let Some(rest) = request.uri().path().strip_prefix("/file/bot")
+    {
+        let result = async {
+            let (token, path) = rest.split_once('/').ok_or(MISSING)?;
+            let token = percent_encoding::percent_decode_str(token)
+                .decode_utf8()
+                .map_err(|_| MISSING)?;
+            let bot = bots::authenticate(&app, &token)
+                .await
+                .map_err(|err| if err.1 == 401 { MISSING } else { err })?;
+            files::bot_download(&app, path, bot["account_id"].as_str().ok_or(INTERNAL)?).await
+        }
+        .await;
+        return result.unwrap_or_else(|error| bot_api::response(Err(error)));
+    }
     if is_bot_method(request.method())
         && let Some((token, method)) = bot_path(request.uri().path())
     {

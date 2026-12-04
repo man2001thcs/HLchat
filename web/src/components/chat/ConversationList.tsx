@@ -1,7 +1,10 @@
+import { LoadingInline } from './ChatLoading.tsx';
 import { useTransitionDirection } from '../../utils/chatTransitions.ts';
 import { conversationTitle } from './ChatBasics.tsx';
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, AtSign, BellOff, BookUser, Cloud, FileText, Image, MessageSquarePlus, MessagesSquare, Mic, Phone, Pin, Search } from 'lucide-react';
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Archive, AtSign, BellOff, BookUser, Cloud, FileText, Image, MessageSquarePlus, MessagesSquare, Mic, Phone, Pin, Search, X } from 'lucide-react';
+import { embedded } from '../../chat/mode.ts';
+import { postEmbedMessage } from '../../chat/embedBridge.ts';
 import { useT } from '../../i18n/index.ts';
 import { type ChatConversation, type ChatMessage } from '../../services/chatApi.ts';
 import { fmtDate, fmtTime } from '../../utils/localeDate.ts';
@@ -9,6 +12,7 @@ import { iconButton } from './Composer.tsx';
 import { ChatAvatar } from './ChatAvatar.tsx';
 import { isMuted, messageText } from './chatModel.ts';
 import { MessageSearch } from './MessageSearch.tsx';
+import { ConversationContextMenu } from './ConversationContextMenu.tsx';
 
 const filters = [
   ['all', 'chat.filterAll'],
@@ -23,6 +27,9 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
   openNew: () => void; openResult: (message: ChatMessage) => void; ready: boolean; branded?: boolean; actions?: ReactNode; openPanel: (panel: 'people' | 'channels' | 'mentions') => void;
 }) {
   const t = useT();
+  const [context, setContext] = useState<{ id: string; x: number; y: number }>();
+  const closeContext = useCallback(() => setContext(undefined), []);
+  const contextRow = context && rows.find(row => row.id === context.id);
   const [filter, setFilter] = useState<(typeof filters)[number][0]>('all');
   const [hasChangedFilter, setHasChangedFilter] = useState(false);
   const strip = useRef<HTMLDivElement>(null);
@@ -56,6 +63,7 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
   const submit = (event: FormEvent) => { event.preventDefault(); setSearch(true); };
 
   return <aside className="flex h-full min-h-0 min-w-0 flex-col bg-white md:border-r md:border-slate-200" aria-label={t('chat.conversations')}>
+    {context && contextRow && <ConversationContextMenu key={context.id + context.x + ',' + context.y} row={contextRow} x={context.x} y={context.y} onClose={closeContext} />}
     <header className="shrink-0 border-b border-slate-200 bg-white px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -64,10 +72,11 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
           </span>}
           <h2 className="min-w-0 truncate text-lg font-bold sm:text-xl">{t(branded ? 'chat.title' : 'chat.conversations')}</h2>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {actions}
           <button type="button" className={iconButton} onClick={() => openPanel('people')} aria-label={t('chat.peopleDirectory')} title={t('chat.peopleDirectory')}><BookUser size={19} /></button>
           <button type="button" className={iconButton} onClick={openNew} aria-label={t('chat.newConversation')} title={t('chat.newConversation')}><MessageSquarePlus size={20} /></button>
+          {embedded && <button type="button" className={iconButton} onClick={() => postEmbedMessage(window.parent, { type: 'npc-chat:close', v: 1 })} aria-label={t('common.close')} title={t('common.close')}><X size={20} /></button>}
         </div>
       </div>
       <form className="flex min-w-0 items-center rounded-xl border border-slate-200 bg-slate-50 pl-3 focus-within:border-slate-400" onSubmit={submit}>
@@ -99,7 +108,7 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
             <p>{t(filter === 'all' && !queryText ? 'chat.noConversations' : 'chat.noMatchingConversations')}</p>
             <button type="button" className="chat-chrome-fill mt-3 min-h-[44px] rounded-xl px-3 py-2 text-sm font-semibold text-white"
               onClick={openNew}>{t('chat.startConversation')}</button>
-          </> : t('chat.loading')}
+          </> : <LoadingInline />}
         </li>}
         {filtered.map(row => {
           const unread = Number(row.unread_count);
@@ -113,6 +122,7 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
           const directPeer = row.kind === 'direct' ? row.members.find(member => member.id !== userId) : undefined;
           return <li key={row.id}>
             <button type="button" aria-current={row.id === selected} onClick={() => select(row.id)}
+              onContextMenu={event => { event.preventDefault(); setContext({ id: row.id, x: event.clientX, y: event.clientY }); }}
               className={'flex min-h-[44px] w-full min-w-0 items-center gap-3 border-l-[3px] px-3 py-2.5 text-left '
                 + (row.id === selected ? 'chat-conversation-selected' : 'border-transparent hover:bg-slate-50')}>
               {row.kind === 'saved' ? <Cloud className="size-10 shrink-0 rounded-full bg-sky-100 p-2 text-sky-700" aria-hidden="true" /> :
@@ -137,6 +147,6 @@ export function ConversationList({ rows, userId, selected, select, openNew, open
       </ul>
     </div>
     {search && <MessageSearch query={query} onClose={() => setSearch(false)} open={message => { setSearch(false); openResult(message); }}
-      titles={new Map(rows.map(row => [row.id, row.title]))} />}
+      members={rows.flatMap(row => row.members)} titles={new Map(rows.map(row => [row.id, conversationTitle(t, row)]))} />}
   </aside>;
 }

@@ -36,7 +36,10 @@ impl Storage {
         }
         #[cfg(feature = "s3")]
         let s3 = settings.map(|((access, secret), bucket)| {
-            use aws_sdk_s3::config::{BehaviorVersion, Builder, Credentials, Region};
+            use aws_sdk_s3::config::{
+                BehaviorVersion, Builder, Credentials, Region, RequestChecksumCalculation,
+                ResponseChecksumValidation,
+            };
             let region = config::read("AWS_REGION")
                 .or_else(|| config::read("AWS_DEFAULT_REGION"))
                 .unwrap_or_else(|| "ap-southeast-1".into());
@@ -44,7 +47,11 @@ impl Storage {
                 .behavior_version(BehaviorVersion::latest())
                 .region(Region::new(region))
                 .credentials_provider(Credentials::new(access, secret, None, None, "HLchat"))
-                .force_path_style(config::flag("S3_FORCE_PATH_STYLE"));
+                .force_path_style(config::flag("S3_FORCE_PATH_STYLE"))
+                // SDK >= 1.69 mặc định gửi checksum CRC32 dạng aws-chunked có trailer; Garage (và nhiều S3 tự host)
+                // trả 400 "Invalid payload signature" → chỉ gửi / kiểm checksum khi API bắt buộc.
+                .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
+                .response_checksum_validation(ResponseChecksumValidation::WhenRequired);
             if let Some(endpoint) = config::read("S3_ENDPOINT") {
                 builder = builder.endpoint_url(endpoint);
             }
@@ -136,7 +143,10 @@ impl Storage {
                 .set_cache_control((mime == "application/gzip").then(|| "private, no-store".into()))
                 .send()
                 .await
-                .map_err(|_| INTERNAL)?;
+                .map_err(|error| {
+                    tracing::warn!(error = %aws_sdk_s3::error::DisplayErrorContext(&error), "S3 put_object failed");
+                    INTERNAL
+                })?;
             return Ok(());
         }
         let _ = mime;
@@ -379,7 +389,26 @@ pub fn animation_type(head: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
+const GIF_AVATAR_LIMIT: u64 = 10 * 1024 * 1024;
+
+fn validate_gif_avatar(head: &[u8], size: u64) -> Result<()> {
+    (size <= GIF_AVATAR_LIMIT && matches!(head.get(..6), Some(b"GIF87a" | b"GIF89a")))
+        .then_some(())
+        .ok_or(INVALID)
+}
+
 pub async fn validate_group_avatar(storage: &Storage, key: &str, mime: &str) -> Result<()> {
+    if mime == "image/gif" {
+        let mut bytes = Vec::new();
+        storage
+            .open(key, None)
+            .await
+            .map_err(|error| if error.1 == 404 { INVALID } else { error })?
+            .take(GIF_AVATAR_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        return validate_gif_avatar(&bytes, bytes.len() as u64);
+    }
     let reader = storage
         .open(key, Some((0, 511)))
         .await
@@ -396,7 +425,6 @@ pub async fn validate_group_avatar(storage: &Storage, key: &str, mime: &str) -> 
                     Some(b"WEBPVP8 " | b"WEBPVP8L" | b"WEBPVP8X")
                 )
         }
-        "image/gif" => animation_type(&head) == Some(("image/gif", ".gif")),
         "image/avif" => {
             head.get(4..8) == Some(b"ftyp") && head.len() >= 16 && {
                 let box_size =
@@ -478,15 +506,26 @@ fn avatar_mime(extension: &str) -> Option<&'static str> {
         "png" => Some("image/png"),
         "jpg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
         _ => None,
     }
 }
 pub async fn upload_avatar(app: &State, user: &str, form: Multipart, bot: bool) -> Result<()> {
-    let (file, _) = receive(app, form, 5 * 1024 * 1024, "file").await?;
+    let (file, _) = receive(app, form, 20 * 1024 * 1024, "file").await?;
     let ext = match file.mime.as_str() {
         "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
+        "image/gif" => {
+            let mut head = Vec::new();
+            fs::File::open(file.file.path())
+                .await?
+                .take(6)
+                .read_to_end(&mut head)
+                .await?;
+            validate_gif_avatar(&head, file.size as u64)?;
+            "gif"
+        }
         _ => return Err(INVALID),
     };
     let key = key(
@@ -711,6 +750,44 @@ async fn attachment(app: &State, id: &str, user: &str) -> Result {
 fn signature(secret: &str, id: &str, user: &str, exp: &str) -> String {
     identity::mac(secret, &json!(["chat-file", id, user, exp]).to_string())
 }
+fn bot_signature(secret: &str, id: &str, bot: &str, exp: &str) -> String {
+    identity::mac(secret, &json!(["chat-bot-file", id, bot, exp]).to_string())
+}
+
+async fn bot_attachment(app: &State, id: &str, bot: &str) -> Result {
+    attachment(app, id, bot)
+        .await
+        .map_err(|err| if err.1 == 403 { MISSING } else { err })
+}
+
+pub async fn bot_file(app: &State, id: &str, bot: &str) -> Result {
+    let file = bot_attachment(app, id, bot).await?;
+    let exp = (identity::now() + 600).to_string();
+    let sig = bot_signature(&app.config.secret, id, bot, &exp);
+    Ok(
+        json!({"file_id": id, "file_size": file["file_size"], "file_path": format!("{id}.{exp}.{sig}")}),
+    )
+}
+
+pub async fn bot_download(app: &State, path: &str, bot: &str) -> Result<Response> {
+    let (payload, sig) = path.rsplit_once('.').ok_or(MISSING)?;
+    let (id, exp) = payload.rsplit_once('.').ok_or(MISSING)?;
+    if !valid_exp(exp) || !identity::equal(&bot_signature(&app.config.secret, id, bot, exp), sig) {
+        return Err(MISSING);
+    }
+    let file = bot_attachment(app, id, bot).await?;
+    let reader = app
+        .storage
+        .open(file["s3_key"].as_str().ok_or(INTERNAL)?, None)
+        .await?;
+    let mut response = streamed(reader, "application/octet-stream")?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
+
 fn valid_exp(exp: &str) -> bool {
     exp.len() == 10
         && exp.bytes().all(|b| b.is_ascii_digit())
@@ -1076,6 +1153,16 @@ pub fn start_maintenance(app: &State) {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn gif_avatar_validation_checks_header_and_size() {
+        for head in [b"GIF87a", b"GIF89a"] {
+            assert!(validate_gif_avatar(head, GIF_AVATAR_LIMIT).is_ok());
+        }
+        assert!(validate_gif_avatar(b"not gif", 7).is_err());
+        assert!(validate_gif_avatar(b"GIF89a", GIF_AVATAR_LIMIT + 1).is_err());
+        assert_eq!(avatar_mime("gif"), Some("image/gif"));
+    }
 
     #[tokio::test]
     async fn group_avatar_checks_image_header() {

@@ -23,6 +23,7 @@ declare global {
   }
 }
 
+import { onChatStateChanged } from '../../chat/chatStateEvents.ts';
 export function useChatInbox(userId: string | undefined, desktop: boolean, active: boolean, notifyInApp: (message: string) => void, privateNotifications = false) {
   const [inbox, setInbox] = useState<{ owner: string; rows: ChatConversation[] }>();
   const rows = inbox?.owner === userId ? inbox?.rows ?? [] : [];
@@ -131,6 +132,11 @@ export function useChatInbox(userId: string | undefined, desktop: boolean, activ
     setRevision(value => value + 1);
     void refresh();
   }, !!userId);
+
+  useEffect(() => onChatStateChanged(() => {
+    setRevision(value => value + 1);
+    void latestRefresh.current();
+  }), []);
 
   useEffect(() => {
     if (!userId || desktop || embedded) return;

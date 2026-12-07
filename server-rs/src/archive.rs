@@ -1,16 +1,123 @@
-use crate::{State, core::*, db, files::Reader};
+use crate::{State, core::*, crypto_store::KeyRing, db, files::Reader};
 use async_compression::tokio::{bufread::GzipDecoder, write::GzipEncoder};
 use futures_util::TryStreamExt;
+use openssl::symm::{Cipher, Crypter, Mode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io,
+    path::Path,
     pin::Pin,
     task::{Context, Poll},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf};
 
 const MAX_OUTPUT: u64 = 128 * 1024 * 1024;
+const ARCHIVE_AAD: &[u8] = b"chat_archives";
+const MAGIC: &[u8; 5] = b"HLCA1";
+const TAG_LEN: usize = 16;
+const CHUNK: usize = 16 * 1024;
+
+fn archive_cipher(mode: Mode, key: &[u8; 32], nonce: &[u8; 12]) -> Result<Crypter> {
+    let mut cipher =
+        Crypter::new(Cipher::aes_256_gcm(), mode, key, Some(nonce)).map_err(|_| INTERNAL)?;
+    cipher.aad_update(ARCHIVE_AAD).map_err(|_| INTERNAL)?;
+    Ok(cipher)
+}
+
+async fn crypt_chunks(
+    cipher: &mut Crypter,
+    mut input: impl AsyncRead + Unpin,
+    output: &mut tokio::fs::File,
+) -> Result<()> {
+    let mut plaintext = [0; CHUNK];
+    let mut ciphertext = [0; CHUNK + TAG_LEN];
+    loop {
+        let read = input.read(&mut plaintext).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let written = cipher
+            .update(&plaintext[..read], &mut ciphertext)
+            .map_err(|_| INTERNAL)?;
+        output.write_all(&ciphertext[..written]).await?;
+    }
+}
+
+// File format: magic, key-id length, key id, nonce, encrypted gzip, GCM tag.
+async fn seal(
+    keys: &KeyRing,
+    input: impl AsyncRead + Unpin,
+    output: &mut tokio::fs::File,
+) -> Result<()> {
+    let (id, key) = keys.active_key();
+    let nonce: [u8; 12] = rand::random();
+    output.write_all(MAGIC).await?;
+    output.write_u8(id.len() as u8).await?;
+    output.write_all(id.as_bytes()).await?;
+    output.write_all(&nonce).await?;
+    let mut cipher = archive_cipher(Mode::Encrypt, key, &nonce)?;
+    crypt_chunks(&mut cipher, input, output).await?;
+    let mut last = [0; TAG_LEN];
+    let written = cipher.finalize(&mut last).map_err(|_| INTERNAL)?;
+    output.write_all(&last[..written]).await?;
+    cipher.get_tag(&mut last).map_err(|_| INTERNAL)?;
+    output.write_all(&last).await?;
+    output.flush().await?;
+    Ok(())
+}
+
+async fn unseal(
+    keys: &KeyRing,
+    directory: &Path,
+    source: Reader,
+    size: u64,
+    sha: &str,
+) -> Result<(Reader, String)> {
+    if size > MAX_OUTPUT + 1024 * 1024 {
+        return Err(INTERNAL);
+    }
+    let mut source = HashReader {
+        source,
+        hash: Sha256::new(),
+    };
+    let mut magic = [0; MAGIC.len()];
+    source.read_exact(&mut magic).await?;
+    let key_length = source.read_u8().await? as usize;
+    if &magic != MAGIC || !(1..=32).contains(&key_length) {
+        return Err(INTERNAL);
+    }
+    let mut key_id = [0; 32];
+    source.read_exact(&mut key_id[..key_length]).await?;
+    let key_id = std::str::from_utf8(&key_id[..key_length]).map_err(|_| INTERNAL)?;
+    let mut nonce = [0; 12];
+    source.read_exact(&mut nonce).await?;
+    let length = size
+        .checked_sub((MAGIC.len() + 1 + key_length + nonce.len() + TAG_LEN) as u64)
+        .ok_or(INTERNAL)?;
+    let mut cipher = archive_cipher(Mode::Decrypt, keys.key(key_id)?, &nonce)?;
+    let tmp = tempfile::tempfile_in(directory)?;
+    let mut output = tokio::fs::File::from_std(tmp);
+    let mut input = (&mut source).take(length);
+    crypt_chunks(&mut cipher, &mut input, &mut output).await?;
+    if input.limit() != 0 {
+        return Err(INTERNAL);
+    }
+    let mut tag = [0; TAG_LEN];
+    source.read_exact(&mut tag).await?;
+    if source.read(&mut [0]).await? != 0 || format!("{:x}", source.hash.finalize()) != sha {
+        return Err(INTERNAL);
+    }
+    cipher.set_tag(&tag).map_err(|_| INTERNAL)?;
+    let written = cipher.finalize(&mut tag).map_err(|_| INTERNAL)?;
+    output.write_all(&tag[..written]).await?;
+    output.flush().await?;
+    use tokio::io::AsyncSeekExt;
+    output.rewind().await?;
+    let gzip_sha = checksum(&mut output).await?;
+    output.rewind().await?;
+    Ok((Box::pin(output), gzip_sha))
+}
 
 struct HashReader<R> {
     source: R,
@@ -89,12 +196,22 @@ pub async fn open(app: &State, archive: &Value) -> Result<ArchiveReader> {
     let key = archive["s3_key"].as_str().ok_or(INTERNAL)?;
     let sha = archive["sha256"].as_str().ok_or(INTERNAL)?;
     let count = archive["message_count"].as_u64().ok_or(INTERNAL)? as usize;
-    Ok(ArchiveReader::new(
-        app.storage.open(key, None).await.map_err(|_| INTERNAL)?,
-        sha,
-        count,
-        MAX_OUTPUT,
-    ))
+    let source = app.storage.open(key, None).await.map_err(|_| INTERNAL)?;
+    let (source, sha) = match archive["enc_v"].as_i64().unwrap_or_default() {
+        0 => (source, sha.to_owned()),
+        1 => {
+            unseal(
+                &app.config.keys,
+                &app.config.temporary,
+                source,
+                archive["byte_size"].as_u64().ok_or(INTERNAL)?,
+                sha,
+            )
+            .await?
+        }
+        _ => return Err(INTERNAL),
+    };
+    Ok(ArchiveReader::new(source, &sha, count, MAX_OUTPUT))
 }
 pub async fn read(
     app: &State,
@@ -105,11 +222,6 @@ pub async fn read(
     while let Some(row) = reader.next_message().await? {
         visit(row)?;
     }
-    Ok(())
-}
-async fn verify(source: Reader, sha: &str, count: usize) -> Result<()> {
-    let mut reader = ArchiveReader::new(source, sha, count, MAX_OUTPUT);
-    while reader.next().await?.is_some() {}
     Ok(())
 }
 async fn write_row<W: tokio::io::AsyncWrite + Unpin>(
@@ -155,7 +267,8 @@ async fn archive_batch(app: &State, conv: &str, month: &str, cutoff: &str) -> Re
     let tmp = tempfile::Builder::new()
         .prefix("archive-")
         .tempfile_in(&app.config.temporary)?;
-    let mut encoder = GzipEncoder::new(tokio::fs::File::from_std(tmp.reopen()?));
+    let gzip = tempfile::tempfile_in(&app.config.temporary)?;
+    let mut encoder = GzipEncoder::new(tokio::fs::File::from_std(gzip));
     let mut ids = Vec::new();
     let mut seqs = Vec::new();
     let mut keys = Vec::new();
@@ -189,6 +302,15 @@ async fn archive_batch(app: &State, conv: &str, month: &str, cutoff: &str) -> Re
         return Ok(0);
     };
     encoder.shutdown().await?;
+    let mut gzip = encoder.into_inner();
+    use tokio::io::AsyncSeekExt;
+    gzip.rewind().await?;
+    seal(
+        &app.config.keys,
+        gzip,
+        &mut tokio::fs::File::from_std(tmp.reopen()?),
+    )
+    .await?;
     let size = i64::try_from(tokio::fs::metadata(tmp.path()).await?.len()).map_err(|_| INTERNAL)?;
     let sha = checksum(tokio::fs::File::open(tmp.path()).await?).await?;
     let suffix = if part == 1 {
@@ -196,13 +318,16 @@ async fn archive_batch(app: &State, conv: &str, month: &str, cutoff: &str) -> Re
     } else {
         format!("-{part}")
     };
-    let key = format!("chat/archive/{conv}/{month}{suffix}.jsonl.gz");
+    let key = format!("chat/archive/{conv}/{month}{suffix}.jsonl.gz.enc");
     app.storage
-        .put(&key, tmp.path(), "application/gzip")
+        .put(&key, tmp.path(), "application/octet-stream")
         .await?;
-    verify(app.storage.open(&key, None).await?, &sha, ids.len()).await?;
-    sqlx::query("INSERT INTO chat_archives(id,conversation_id,month,part,seq_from,seq_to,message_count,s3_key,byte_size,sha256,message_ids,client_keys,message_seqs)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+    let metadata =
+        json!({"s3_key":key,"sha256":sha,"message_count":ids.len(),"byte_size":size,"enc_v":1});
+    let mut reader = open(app, &metadata).await?;
+    while reader.next().await?.is_some() {}
+    sqlx::query("INSERT INTO chat_archives(id,conversation_id,month,part,seq_from,seq_to,message_count,s3_key,byte_size,sha256,message_ids,client_keys,message_seqs,enc_v)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,1)")
         .bind(id()).bind(conv).bind(month).bind(part).bind(first).bind(seqs.last()).bind(ids.len() as i32)
         .bind(key).bind(size).bind(sha).bind(json!(ids)).bind(json!(keys)).bind(&seqs).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM chat_messages WHERE id=ANY($1::text[])")
@@ -265,6 +390,47 @@ pub fn start(app: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn encrypted_archive_authenticates_before_read() {
+        use tokio::io::AsyncSeekExt;
+        let directory = tempfile::tempdir().unwrap();
+        let keys = KeyRing::load(None, None, false).unwrap();
+        let mut sealed =
+            tokio::fs::File::from_std(tempfile::tempfile_in(directory.path()).unwrap());
+        let input = vec![0x2a; CHUNK * 2 + 1];
+        seal(&keys, input.as_slice(), &mut sealed).await.unwrap();
+        sealed.rewind().await.unwrap();
+        let mut bytes = Vec::new();
+        sealed.read_to_end(&mut bytes).await.unwrap();
+        let size = bytes.len() as u64;
+        let sha = checksum(bytes.as_slice()).await.unwrap();
+        let (mut output, _) = unseal(
+            &keys,
+            directory.path(),
+            Box::pin(io::Cursor::new(bytes.clone())),
+            size,
+            &sha,
+        )
+        .await
+        .unwrap();
+        let mut decoded = Vec::new();
+        output.read_to_end(&mut decoded).await.unwrap();
+        assert_eq!(decoded, input);
+        *bytes.last_mut().unwrap() ^= 1;
+        let changed_sha = checksum(bytes.as_slice()).await.unwrap();
+        assert!(
+            unseal(
+                &keys,
+                directory.path(),
+                Box::pin(io::Cursor::new(bytes)),
+                size,
+                &changed_sha
+            )
+            .await
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn gzip_and_sha() {
         let values = [json!({"seq":"1","body":"lưu trữ"}), json!({"seq":"2"})];

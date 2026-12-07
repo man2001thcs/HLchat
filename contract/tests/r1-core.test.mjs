@@ -184,31 +184,56 @@ test('search v2 folds Vietnamese, indexes filenames and applies filters and visi
   await search({ q: 'len', conversationId: conv }, alice, { status: 403, code: 'CHAT_NOT_MEMBER' });
 });
 
-test('search v2 backfills all 10,000 legacy messages after server restart', async () => {
+test('legacy messages stay searchable and backfill requires opt-in', async () => {
+  const enabled = process.env.CONTRACT_ENCRYPT_BACKFILL === '1';
   const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
   await client.connect();
   try {
-    const deadline = Date.now() + 10_000;
-    let current;
+    const deadline = Date.now() + 15_000;
+    let counts;
     do {
-      const result = await client.query(
-        'SELECT count(*)::int AS total FROM chat_messages WHERE conversation_id=$1 AND search_v=2',
-        [fixture.backfill],
+      const { rows } = await client.query(
+        `SELECT count(*) FILTER (WHERE search_v=1 AND body='Đợt kiểm thử')::int AS legacy,
+                count(*) FILTER (WHERE search_v=3 AND body LIKE 'enc:v1:%')::int AS encrypted
+         FROM chat_messages WHERE conversation_id=$1`, [fixture.backfill],
       );
-      current = result.rows[0].total;
-      if (current === 10_000) break;
+      counts = rows[0];
+      if (!enabled || counts.encrypted === 501) break;
       await delay(100);
     } while (Date.now() < deadline);
-    assert.equal(current, 10_000);
+    assert.deepEqual(counts, enabled ? { legacy: 0, encrypted: 501 } : { legacy: 501, encrypted: 0 });
   } finally {
     await client.end();
   }
   const { messages, nextBefore } = await request('GET', '/search?' + new URLSearchParams({
-    q: 'dot kiem', conversationId: fixture.backfill,
+    q: enabled ? 'dot kiem' : 'Đợt kiểm', conversationId: fixture.backfill,
   }), { token: owner });
   assert.equal(messages.length, 30);
   assert.ok(messages.every(message => message.body === 'Đợt kiểm thử'));
   assert.equal(typeof nextBefore, 'string');
+});
+
+test('message storage uses ciphertext and blind tokens while HTTP returns plaintext', async () => {
+  const { id: conv } = await group(alice, owner);
+  const body = 'Báo cáo https://example.test ' + 'ạ'.repeat(3950);
+  const message = await request('POST', '/conversations/' + conv + '/messages', { token: owner, body: { body } });
+  assert.equal(message.body, body);
+  const client = new pg.Client({ connectionString: process.env.CONTRACT_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    const { rows: [stored] } = await client.query(
+      `SELECT m.body,m.search::text,m.search_v,m.has_link,c.last_message->>'body' AS cached
+       FROM chat_messages m JOIN chat_conversations c ON c.id=m.conversation_id WHERE m.id=$1`,
+      [message.id],
+    );
+    assert.match(stored.body, /^enc:v1:[A-Za-z0-9_-]+$/);
+    assert.equal(stored.cached, stored.body);
+    assert.equal(stored.search_v, 3);
+    assert.equal(stored.has_link, true);
+    assert.match(stored.search, /^(?:'x[a-f0-9]{20}':[0-9]+(?:,[0-9]+)* ?)+$/);
+  } finally {
+    await client.end();
+  }
 });
 
 test('search v2 cursor returns 75 equal-timestamp results once in descending order', async () => {

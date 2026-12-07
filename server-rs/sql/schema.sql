@@ -79,7 +79,7 @@ ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply_markup jsonb;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS via_bot_id text REFERENCES chat_accounts(id) ON DELETE SET NULL;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS entities jsonb;
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='chat_messages'::regclass AND conname='chat_messages_body_v2') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='chat_messages'::regclass AND conname IN ('chat_messages_body_v2','chat_messages_body_v3')) THEN
     ALTER TABLE chat_messages DROP CONSTRAINT IF EXISTS chat_messages_body_check;
     ALTER TABLE chat_messages ADD CONSTRAINT chat_messages_body_v2 CHECK (char_length(body) <= 4096);
   END IF;
@@ -337,3 +337,16 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT to_tsquery('simple', string_agg(quote_literal(word) || ':*', ' & '))
   FROM unnest(words) AS word
 $$;
+
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS has_link boolean NOT NULL DEFAULT false;
+ALTER TABLE chat_archives ADD COLUMN IF NOT EXISTS enc_v smallint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS chat_messages_encrypt_backfill ON chat_messages(id) WHERE search_v < 3;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='chat_messages'::regclass AND conname='chat_messages_body_v3') THEN
+    ALTER TABLE chat_messages DROP CONSTRAINT IF EXISTS chat_messages_body_v2;
+    ALTER TABLE chat_messages ADD CONSTRAINT chat_messages_body_v3 CHECK (
+      CASE WHEN search_v >= 3 THEN body LIKE 'enc:v%:%' AND char_length(body) <= 22000
+           ELSE char_length(body) <= 4096 END);
+  END IF;
+END $$;

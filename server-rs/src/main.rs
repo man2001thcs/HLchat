@@ -9,6 +9,7 @@ mod bots;
 mod calls;
 mod config;
 mod core;
+mod crypto_store;
 mod db;
 mod files;
 mod gifs;
@@ -110,7 +111,7 @@ async fn run() -> Result<(), &'static str> {
         gif_cache: Default::default(),
         online: Default::default(),
     });
-    schema::start_search_backfill(&state.db);
+    schema::start_encryption_backfill(&state);
     archive::start(&state);
     realtime::start(&state);
     calls::jobs(&state);

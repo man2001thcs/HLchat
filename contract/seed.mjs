@@ -32,7 +32,7 @@ export async function seedR1(database, directory, jwtSecret) {
     ]);
     await client.query(`WITH conversation AS (
       INSERT INTO chat_conversations(id,kind,title,created_by,max_seq,created_at)
-      VALUES ($1,'group','Search backfill fixture',$2,10000,now() - interval '1 day') RETURNING id
+      VALUES ($1,'group','Search backfill fixture',$2,501,now() - interval '1 day') RETURNING id
     ), membership AS (
       INSERT INTO chat_members(conversation_id,user_id,role)
       SELECT id,$2,'admin' FROM conversation
@@ -40,7 +40,7 @@ export async function seedR1(database, directory, jwtSecret) {
     INSERT INTO chat_messages(id,conversation_id,seq,sender_id,kind,body,search,created_at)
     SELECT 'legacy-search-' || n,id,n,$2,'text','Đợt kiểm thử',
       to_tsvector('simple','Đợt kiểm thử'),now() - interval '1 day'
-    FROM conversation CROSS JOIN generate_series(1,10000) n`, [backfill, account]);
+    FROM conversation CROSS JOIN generate_series(1,501) n`, [backfill, account]);
   } finally {
     await client.end();
   }

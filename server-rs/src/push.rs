@@ -136,13 +136,6 @@ async fn deliver(app: &State, target: &Value, conv: &str, is_call: bool) -> Resu
         if target["mention"] == true {
             payload["mention"] = json!(true);
         }
-        if let Some(body) = target["body"].as_str().filter(|b| !b.is_empty()) {
-            payload["b"] = json!(if body.chars().count() > 160 {
-                body.chars().take(159).chain(['…']).collect()
-            } else {
-                body.to_owned()
-            });
-        }
         let key = signing_key(&app.config.secret)?;
         let token = jwt(
             &key,
@@ -202,11 +195,9 @@ async fn delivery(
     let eligible = db::ELIGIBLE;
     let targets: Vec<Value> = if let Some((id, sender)) = &message {
         sqlx::query_scalar(&format!("SELECT to_jsonb(t) FROM (SELECT p.*,s.account_id,
-            CASE WHEN s.locked_at IS NULL AND a.idle_lock_minutes=0 AND c.idle_lock_minutes=0
-                AND a.privacy->'push_preview'='true'::jsonb THEN m.body END AS body,
             s.account_id=ANY(m.mentions) AS mention
             FROM chat_push_subscriptions p JOIN chat_sessions s ON s.id=p.session_id
-            JOIN chat_accounts a ON a.id=s.account_id JOIN chat_settings c ON c.id='default'
+            JOIN chat_accounts a ON a.id=s.account_id
             JOIN chat_members cm ON cm.user_id=s.account_id AND cm.conversation_id=$1
             JOIN chat_messages m ON m.id=$3 AND m.recalled_at IS NULL
             WHERE s.revoked_at IS NULL AND s.expires_at>now() AND cm.left_at IS NULL AND {eligible}

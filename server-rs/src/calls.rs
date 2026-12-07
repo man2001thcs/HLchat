@@ -133,7 +133,7 @@ async fn load(tx: &mut PgConnection, id: &str) -> Result {
     sqlx::query_scalar("SELECT to_jsonb(c) || jsonb_build_object('expired',started_at<=clock_timestamp()-interval '45 seconds') FROM chat_calls c WHERE id=$1")
         .bind(id).fetch_optional(tx).await?.ok_or(MEMBER)
 }
-async fn finish(tx: &mut PgConnection, call: &Value, status: &str) -> Result<()> {
+async fn finish(app: &State, tx: &mut PgConnection, call: &Value, status: &str) -> Result<()> {
     let id = field(call, "id");
     let conv = field(call, "conversation_id");
     sqlx::query("UPDATE chat_calls SET status=$2,ended_at=clock_timestamp() WHERE id=$1")
@@ -145,9 +145,9 @@ async fn finish(tx: &mut PgConnection, call: &Value, status: &str) -> Result<()>
         .bind(id).execute(&mut *tx).await?;
     sqlx::query("WITH seq AS (UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$2 RETURNING max_seq)
         INSERT INTO chat_messages(id,conversation_id,seq,kind,body,meta,search,search_v,created_at)
-        SELECT c.id,$2,max_seq,'call','',jsonb_build_object('callId',c.id,'media',c.media,'status',c.status,
-            'durationSec',GREATEST(0,floor(extract(epoch FROM c.ended_at-c.answered_at)))),chat_search_vector('',NULL),2,clock_timestamp()
-        FROM seq,chat_calls c WHERE c.id=$1").bind(id).bind(conv).execute(&mut *tx).await?;
+        SELECT c.id,$2,max_seq,'call',$3,jsonb_build_object('callId',c.id,'media',c.media,'status',c.status,
+            'durationSec',GREATEST(0,floor(extract(epoch FROM c.ended_at-c.answered_at)))),''::tsvector,3,clock_timestamp()
+        FROM seq,chat_calls c WHERE c.id=$1").bind(id).bind(conv).bind(app.config.keys.encrypt(crate::crypto_store::BODY, "")?).execute(&mut *tx).await?;
     db::last_message(tx, id).await
 }
 
@@ -212,7 +212,7 @@ async fn start(app: &State, user: &str, device: &str, conv: &str, media: &str) -
         }
         let missed = call["status"] == "ringing" && call["expired"] == true;
         if missed {
-            finish(&mut tx, &call, "missed").await?;
+            finish(app, &mut tx, &call, "missed").await?;
         } else if state != Some("joined") {
             accept(&mut tx, &id, user, device).await?;
         }
@@ -247,6 +247,7 @@ async fn start(app: &State, user: &str, device: &str, conv: &str, media: &str) -
     }
     if invited.is_empty() {
         finish(
+            app,
             &mut tx,
             &json!({"id":id,"conversation_id":conv}),
             if busy.is_empty() { "failed" } else { "busy" },
@@ -402,7 +403,7 @@ pub async fn command(app: &State, user: &str, device: &str, input: &Value) -> Re
         }
     }
     if let Some(status) = close {
-        finish(&mut tx, &call, status).await?;
+        finish(app, &mut tx, &call, status).await?;
     }
     tx.commit().await?;
     announce(app, id, false, close.is_some()).await
@@ -461,6 +462,7 @@ async fn sweep(app: &State) -> Result<()> {
     .await?;
     for call in &rows {
         finish(
+            app,
             &mut tx,
             call,
             if call["status"] == "ringing" {

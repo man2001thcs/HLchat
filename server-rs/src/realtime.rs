@@ -152,10 +152,16 @@ async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
         })))
         .await;
 }
-async fn send(ws: &mut WebSocket, data: &Value) -> bool {
+async fn send(app: &State, ws: &mut WebSocket, data: &Value) -> bool {
     tokio::time::timeout(
         Duration::from_secs(5),
-        ws.send(Message::Text(data.to_string().into())),
+        ws.send(Message::Text(
+            app.config
+                .keys
+                .decrypt_json(data.clone())
+                .to_string()
+                .into(),
+        )),
     )
     .await
     .is_ok_and(|result| result.is_ok())
@@ -215,7 +221,7 @@ pub async fn socket(app: State, mut ws: WebSocket, ip: String) {
         close(&mut ws, 4001, "Invalid authentication").await;
         return;
     };
-    if !send(&mut ws, &json!({"type":"hello"})).await {
+    if !send(&app, &mut ws, &json!({"type":"hello"})).await {
         return;
     }
     let _online = Presence::new(&app, &grant.sub);
@@ -223,7 +229,7 @@ pub async fn socket(app: State, mut ws: WebSocket, ip: String) {
     let device = device.expect("validated device");
     if let Ok(initial) = calls::sync(&app, &grant.sub).await {
         for event in initial {
-            if !send(&mut ws, &event).await {
+            if !send(&app, &mut ws, &event).await {
                 return;
             }
         }
@@ -274,7 +280,7 @@ pub async fn socket(app: State, mut ws: WebSocket, ip: String) {
                         let Err(error) = result else {continue;};
                         let mut body = json!({"type":"call-error","code":error.0});
                         if let Some(kind) = kind { body["request"] = json!(kind.chars().take(32).collect::<String>()); }
-                        if !send(&mut ws,&body).await { break; }
+                        if !send(&app, &mut ws,&body).await { break; }
                     }
                     _ => break,
                 }
@@ -282,7 +288,7 @@ pub async fn socket(app: State, mut ws: WebSocket, ip: String) {
             event = events.recv() => {
                 match event {
                     Ok(Event::Signal { body,users }) if users.contains(&grant.sub) && body["targetDevice"].as_str().is_none_or(|target| target==device) => {
-                        if !send(&mut ws,&body).await { break; }
+                        if !send(&app, &mut ws,&body).await { break; }
                     }
                     Ok(Event::Revoke { account, session, except }) if account==grant.sub
                         && session.as_ref().is_none_or(|s|s==&grant.sid) && except.as_ref()!=Some(&grant.sid) => {

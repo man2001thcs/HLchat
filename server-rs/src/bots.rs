@@ -175,6 +175,7 @@ fn group_update(body: &str, username: &str) -> bool {
         .is_some_and(|c| c.get(1).is_none_or(|m| m.as_str() == username))
 }
 pub async fn enqueue(
+    keys: &crate::crypto_store::KeyRing,
     tx: &mut PgConnection,
     message: &Value,
     conversation: &Value,
@@ -206,6 +207,7 @@ pub async fn enqueue(
         None
     };
     let body = message["body"].as_str().ok_or(INTERNAL)?;
+    let body = keys.decrypt(crate::crypto_store::BODY, body)?;
     for bot in rows {
         let bot_id = bot["account_id"].as_str().ok_or(INTERNAL)?;
         if conversation["kind"] == "direct" {
@@ -221,7 +223,7 @@ pub async fn enqueue(
             && !message["mentions"]
                 .as_array()
                 .is_some_and(|m| m.iter().any(|id| id == bot_id))
-            && !group_update(body, bot["username"].as_str().ok_or(INTERNAL)?)
+            && !group_update(&body, bot["username"].as_str().ok_or(INTERNAL)?)
         {
             continue;
         }
@@ -238,11 +240,14 @@ pub async fn enqueue(
                 .as_array()
                 .filter(|files| !files.is_empty())
             {
-                payload["caption"] = json!(body);
+                payload["caption"] = json!(keys.encrypt(crate::crypto_store::BOT_PAYLOAD, &body)?);
                 let mut photos = Vec::new();
                 for file in files {
+                    let file_name = file["file_name"].as_str().ok_or(INTERNAL)?;
+                    let file_name = keys.decrypt(crate::crypto_store::FILE_NAME, file_name)?;
+                    let file_name = keys.encrypt(crate::crypto_store::BOT_PAYLOAD, &file_name)?;
                     let attachment = json!({"file_id":file["id"],"file_unique_id":file["id"],
-                        "file_size":file["file_size"],"file_name":file["file_name"],"mime_type":file["mime_type"]});
+                        "file_size":file["file_size"],"file_name":file_name,"mime_type":file["mime_type"]});
                     if file["mime_type"]
                         .as_str()
                         .is_some_and(|mime| mime.starts_with("image/"))
@@ -256,7 +261,7 @@ pub async fn enqueue(
                     payload["photo"] = json!(photos);
                 }
             }
-            payload["text"] = json!(body);
+            payload["text"] = json!(keys.encrypt(crate::crypto_store::BOT_PAYLOAD, &body)?);
         }
         sqlx::query("INSERT INTO chat_bot_updates(bot_id,payload) VALUES($1,$2)")
             .bind(bot_id)
@@ -303,7 +308,7 @@ pub async fn callback(app: &State, user: &str, message: &str, value: &Value) -> 
         .await?;
     let id = id();
     sqlx::query("INSERT INTO chat_bot_updates(bot_id,payload) VALUES($1,$2)").bind(bot)
-        .bind(json!({"callback_query":{"id":id,"data":data,"from":sender(&author,row["trusted_erp"]==true),
+        .bind(json!({"callback_query":{"id":id,"data":app.config.keys.encrypt(crate::crypto_store::BOT_PAYLOAD, data)?,"from":sender(&author,row["trusted_erp"]==true),
         "message":{"message_id":message,"chat":chat(&row["conversation_id"],&row["kind"],None,false)}}}))
         .execute(&mut *tx).await?;
     tx.commit().await?;

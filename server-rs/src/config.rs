@@ -2,6 +2,7 @@ use crate::identity::random_token;
 use std::{collections::HashMap, env, path::PathBuf, sync::OnceLock};
 
 pub struct Config {
+    pub keys: crate::crypto_store::KeyRing,
     pub database: String,
     pub secret: String,
     pub public_url: String,
@@ -53,6 +54,11 @@ impl Config {
             }
         });
         Ok(Self {
+            keys: crate::crypto_store::KeyRing::load(
+                read("CHAT_DATA_KEYS").as_deref(),
+                read("CHAT_BLIND_KEY").as_deref(),
+                production,
+            )?,
             database,
             secret: secret.unwrap_or_else(random_token),
             public_url: read("CHAT_PUBLIC_URL").unwrap_or_default(),

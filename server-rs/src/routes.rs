@@ -115,13 +115,14 @@ async fn ready(AppState(app): AppState<State>) -> Response {
         true
     };
     let (database, redis) = tokio::join!(database, redis);
+    let ready = database && redis && app.config.keys.ready();
     (
-        if database && redis {
+        if ready {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         },
-        Json(json!({"ready":database && redis})),
+        Json(json!({"ready":ready})),
     )
         .into_response()
 }
@@ -490,7 +491,15 @@ async fn dispatch_bot(app: &State, request: Request, token: &str, method: &str) 
             .expect("query object")
             .extend(input.clone());
     }
-    bot_api::call(app, &bot, method, &data, file).await
+    bot_api::call(app, &bot, method, &data, file)
+        .await
+        .map(|value| {
+            if method == "getUpdates" {
+                app.config.keys.decrypt_bot_payload(value)
+            } else {
+                app.config.keys.decrypt_json(value)
+            }
+        })
 }
 
 async fn dispatch(
@@ -557,7 +566,7 @@ async fn dispatch(
         _ => None,
     };
     if let Some(value) = public {
-        return Ok(Json(wire(value)).into_response());
+        return Ok(Json(wire(app.config.keys.decrypt_json(value))).into_response());
     }
     let allow_locked = matches!(
         route,
@@ -775,7 +784,7 @@ async fn dispatch(
         }
         _ => return Err(MISSING),
     };
-    Ok(Json(wire(output)).into_response())
+    Ok(Json(wire(app.config.keys.decrypt_json(output))).into_response())
 }
 
 fn wire(mut value: Value) -> Value {

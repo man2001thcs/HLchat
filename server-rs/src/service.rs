@@ -1,3 +1,4 @@
+use crate::crypto_store::{BODY, FILE_NAME, KeyRing, has_link, matches_short};
 use crate::{State, archive, core::*, db, files, polls, rate_limit, realtime};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
@@ -483,6 +484,64 @@ fn content_urls() -> &'static regex::Regex {
     &URLS
 }
 
+fn insert_content(
+    entries: &mut BTreeMap<(chrono::DateTime<chrono::FixedOffset>, String), Value>,
+    cursor: &Option<(chrono::DateTime<chrono::FixedOffset>, String)>,
+    limit: usize,
+    entry: Value,
+) -> Result<()> {
+    let key = content_key(&entry)?;
+    if cursor.as_ref().is_none_or(|before| &key < before) {
+        entries.insert(key, entry);
+        if entries.len() > limit {
+            entries.pop_first();
+        }
+    }
+    Ok(())
+}
+
+fn collect_text_content(
+    keys: &KeyRing,
+    message: &Value,
+    has_files: bool,
+    kind: &str,
+    search: &str,
+    mut visit: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    let id = str_field(message, "id")?;
+    let body = keys.readable(
+        BODY,
+        message["body"].as_str().unwrap_or_default(),
+        message.get("id"),
+    );
+    let mut add = |entry_id: String, name: &str, kind: &str, url: Option<&str>| -> Result<()> {
+        if name.to_lowercase().contains(search) {
+            visit(json!({"id":entry_id,"name":name,"size":null,"mime":null,
+                "created_at":message["created_at"],"message_id":id,"kind":kind,"url":url}))?;
+        }
+        Ok(())
+    };
+    let mut links = content_urls().find_iter(&body).enumerate().peekable();
+    if links.peek().is_none() {
+        if !has_files && kind != "link" && !body.trim_matches(' ').is_empty() {
+            add(format!("{id}:note"), &body, "note", None)?;
+        }
+    } else if kind != "note" {
+        for (index, found) in links {
+            let url = found
+                .as_str()
+                .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+            if url
+                .split_once("://")
+                .is_some_and(|(_, rest)| !rest.is_empty())
+            {
+                add(format!("{id}:link:{}", index + 1), url, "link", Some(url))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn list_attachments(app: &State, user: &str, conv: &str, query: &Value) -> Result {
     let mut tx = app.db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -506,36 +565,74 @@ pub async fn list_attachments(app: &State, user: &str, conv: &str, query: &Value
         (Some(time), Some(key))
     };
     let limit = limit(query)?;
-    let mut items: Vec<Value> = sqlx::query_scalar(include_str!("../sql/list-attachments.sql"))
-        .bind(conv)
-        .bind(user)
-        .bind(kind)
-        .bind(search)
-        .bind(time)
-        .bind(key)
-        .bind(limit + 1)
-        .fetch_all(&mut *tx)
-        .await?;
+    let cursor = time
+        .zip(key)
+        .map(|(time, key)| {
+            chrono::DateTime::parse_from_rfc3339(time)
+                .map(|time| (time, key.to_owned()))
+                .map_err(|_| INVALID)
+        })
+        .transpose()?;
+    let mut entries = BTreeMap::new();
+    let search = search.to_lowercase();
+    let size = limit as usize + 1;
+    if matches!(kind, "all" | "media" | "file") {
+        let mut files = sqlx::query_scalar::<_, Value>(include_str!("../sql/list-attachments.sql"))
+            .bind(conv)
+            .bind(user)
+            .bind(kind)
+            .bind(time)
+            .bind(key)
+            .fetch(&mut *tx);
+        while let Some(mut file) = futures_util::TryStreamExt::try_next(&mut files).await? {
+            let name =
+                app.config
+                    .keys
+                    .readable(FILE_NAME, str_field(&file, "name")?, file.get("id"));
+            if name.to_lowercase().contains(&search) {
+                file["name"] = json!(name);
+                entries.insert(content_key(&file)?, file);
+                if entries.len() == size {
+                    break;
+                }
+            }
+        }
+    }
     if matches!(kind, "all" | "link" | "note") {
-        let cursor = time
-            .zip(key)
-            .map(|(time, key)| {
-                chrono::DateTime::parse_from_rfc3339(time)
-                    .map(|time| (time, key.to_owned()))
-                    .map_err(|_| INVALID)
-            })
-            .transpose()?;
-        let mut entries = items
-            .into_iter()
-            .map(|item| Ok((content_key(&item)?, item)))
-            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let mut messages = sqlx::query_scalar::<_, Value>(
+            "SELECT to_jsonb(visible) FROM (
+             SELECT m.id,m.body,m.created_at,EXISTS(SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id AND a.revoked_at IS NULL) AS has_files
+             FROM chat_messages m WHERE m.conversation_id=$1 AND m.recalled_at IS NULL AND m.kind NOT IN ('system','call')
+             AND ($3::text IS NULL OR m.created_at <= $3::text::timestamptz)
+             AND ($4 <> 'link' OR m.search_v < 3 OR m.has_link)
+             AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$2 AND h.message_id=m.id)
+             ORDER BY m.created_at DESC,m.id COLLATE \"C\" DESC) visible",
+        ).bind(conv).bind(user).bind(time).bind(kind).fetch(&mut *tx);
+        while let Some(message) = futures_util::TryStreamExt::try_next(&mut messages).await? {
+            let (created, _) = content_key(&message)?;
+            if entries.len() == size
+                && entries
+                    .first_key_value()
+                    .is_some_and(|((time, _), _)| created < *time)
+            {
+                break;
+            }
+            collect_text_content(
+                &app.config.keys,
+                &message,
+                message["has_files"] == true,
+                kind,
+                &search,
+                |entry| insert_content(&mut entries, &cursor, size, entry),
+            )?;
+        }
+        drop(messages);
         let archives: Vec<Value> = sqlx::query_scalar(
             "SELECT to_jsonb(a) - 'client_keys' - 'message_seqs' - 'message_ids'
              FROM chat_archives a WHERE conversation_id=$1
              AND ($2::text IS NULL OR month <= to_char(($2::text)::timestamptz AT TIME ZONE 'UTC','YYYY-MM'))
              ORDER BY month DESC, part DESC",
         ).bind(conv).bind(time).fetch_all(&mut *tx).await?;
-        let search = search.to_lowercase();
         for item in archives {
             let month = str_field(&item, "month")?;
             if entries.len() > limit as usize
@@ -568,47 +665,19 @@ pub async fn list_attachments(app: &State, user: &str, conv: &str, query: &Value
                 {
                     return Ok(());
                 }
-                let body = message["body"].as_str().unwrap_or_default();
-                let mut add =
-                    |entry_id: String, name: &str, kind: &str, url: Option<&str>| -> Result<()> {
-                        if !search.is_empty() && !name.to_lowercase().contains(&search) {
-                            return Ok(());
-                        }
-                        let entry = json!({"id":entry_id,"name":name,"size":null,"mime":null,
-                        "created_at":message["created_at"],"message_id":id,"kind":kind,"url":url});
-                        let key = content_key(&entry)?;
-                        if cursor.as_ref().is_none_or(|before| &key < before) {
-                            entries.insert(key, entry);
-                            if entries.len() > limit as usize + 1 {
-                                entries.pop_first();
-                            }
-                        }
-                        Ok(())
-                    };
-                let mut links = content_urls().find_iter(body).enumerate().peekable();
-                if links.peek().is_none() {
-                    if !has_files && kind != "link" && !body.trim().is_empty() {
-                        add(format!("{id}:note"), body, "note", None)?;
-                    }
-                } else if kind != "note" {
-                    for (index, found) in links {
-                        let url = found
-                            .as_str()
-                            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
-                        if url
-                            .split_once("://")
-                            .is_some_and(|(_, rest)| !rest.is_empty())
-                        {
-                            add(format!("{id}:link:{}", index + 1), url, "link", Some(url))?;
-                        }
-                    }
-                }
-                Ok(())
+                collect_text_content(
+                    &app.config.keys,
+                    &message,
+                    has_files,
+                    kind,
+                    &search,
+                    |entry| insert_content(&mut entries, &cursor, size, entry),
+                )
             })
             .await?;
         }
-        items = entries.into_values().rev().collect();
     }
+    let mut items: Vec<_> = entries.into_values().rev().collect();
     tx.commit().await?;
     let next_before = if items.len() > limit as usize {
         items.pop();
@@ -701,9 +770,33 @@ async fn mentions(
         .filter(|id| id != user)
         .collect())
 }
-async fn refresh_search(tx: &mut PgConnection, id: &str) -> Result<()> {
-    sqlx::query("UPDATE chat_messages SET search=chat_search_vector(body,chat_search_files(id)),search_v=2 WHERE id=$1")
-        .bind(id).execute(tx).await?;
+pub async fn attachment_names(
+    keys: &KeyRing,
+    tx: &mut PgConnection,
+    id: &str,
+) -> Result<Vec<String>> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT file_name FROM chat_attachments WHERE message_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .fetch_all(tx)
+    .await?;
+    names
+        .iter()
+        .map(|name| {
+            keys.decrypt(FILE_NAME, name)
+                .map(|value| value.into_owned())
+        })
+        .collect()
+}
+
+async fn refresh_search(keys: &KeyRing, tx: &mut PgConnection, id: &str, body: &str) -> Result<()> {
+    let names = attachment_names(keys, tx, id).await?;
+    sqlx::query("UPDATE chat_messages SET search=to_tsvector('simple',$2) WHERE id=$1")
+        .bind(id)
+        .bind(keys.vector(body, &names))
+        .execute(tx)
+        .await?;
     Ok(())
 }
 
@@ -942,18 +1035,18 @@ pub async fn send_with_bot(
     .fetch_one(&mut *tx)
     .await?;
     let id = id();
-    sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,reply_to_id,erp_link,client_id,search,search_v,created_at,mentions,meta,reply_markup,via_bot_id,entities,sticker_id)
-        VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,chat_search_vector($6,NULL),2,clock_timestamp(),$10,$11,$12,$13,$14,$15)")
-        .bind(&id).bind(conv).bind(number).bind(user).bind(kind).bind(body).bind(reply).bind(link).bind(client)
+    sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,reply_to_id,erp_link,client_id,search,search_v,created_at,mentions,meta,reply_markup,via_bot_id,entities,sticker_id,has_link)
+        VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,to_tsvector('simple',$16),3,clock_timestamp(),$10,$11,$12,$13,$14,$15,$17)")
+        .bind(&id).bind(conv).bind(number).bind(user).bind(kind).bind(app.config.keys.encrypt(BODY, body)?).bind(reply).bind(link).bind(client)
         .bind(mentions).bind(meta)
         .bind(bot.as_ref().and_then(|(_,markup)|(!markup.is_null()).then_some(markup))).bind(bot.as_ref().map(|_|user))
-        .bind(bot.as_ref().map(|_|json!([]))).bind(sticker).execute(&mut *tx).await?;
+        .bind(bot.as_ref().map(|_|json!([]))).bind(sticker).bind(app.config.keys.vector(body, &[])).bind(has_link(body)).execute(&mut *tx).await?;
     if let Some(poll) = poll {
-        poll.insert(&mut tx, &id).await?;
+        poll.insert(&app.config.keys, &mut tx, &id).await?;
     }
     files.attach(&mut tx, &id, conv, user, voice).await?;
     if !files.keys.is_empty() {
-        refresh_search(&mut tx, &id).await?;
+        refresh_search(&app.config.keys, &mut tx, &id, body).await?;
     }
     db::last_message(&mut tx, &id).await?;
     sqlx::query("UPDATE chat_members SET archived=false WHERE conversation_id=$1 AND user_id<>$2 AND left_at IS NULL
@@ -967,7 +1060,7 @@ pub async fn send_with_bot(
     let mut result = message(&mut tx, &id).await?.ok_or(INTERNAL)?;
     polls::attach(&mut tx, user, std::slice::from_mut(&mut result)).await?;
     if bot.is_none() {
-        crate::bots::enqueue(&mut tx, &result, &conversation, user).await?;
+        crate::bots::enqueue(&app.config.keys, &mut tx, &result, &conversation, user).await?;
     }
     tx.commit().await?;
     notify(app, conv, "chat").await;
@@ -1016,9 +1109,9 @@ pub async fn edit_with_bot(
         return Err(EXPIRED);
     }
     if recall && row["recalled_at"].is_null() {
-        sqlx::query("UPDATE chat_messages SET body='',sticker_id=NULL,erp_link=NULL,reply_to_id=NULL,reply_markup=NULL,entities=NULL,
-            forwarded_from=NULL,mentions='{}',meta=NULL,search=''::tsvector,search_v=2,recalled_at=clock_timestamp() WHERE id=$1")
-            .bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE chat_messages SET body=$2,has_link=false,sticker_id=NULL,erp_link=NULL,reply_to_id=NULL,reply_markup=NULL,entities=NULL,
+            forwarded_from=NULL,mentions='{}',meta=NULL,search=''::tsvector,search_v=3,recalled_at=clock_timestamp() WHERE id=$1")
+            .bind(id).bind(app.config.keys.encrypt(BODY, "")?).execute(&mut *tx).await?;
         for statement in [
             "DELETE FROM chat_pins WHERE message_id=$1",
             "DELETE FROM chat_polls WHERE message_id=$1",
@@ -1034,9 +1127,11 @@ pub async fn edit_with_bot(
             return Err(INVALID);
         }
         mentions(&mut tx, &conv, user, &conversation, &member, body, None).await?;
-        sqlx::query("UPDATE chat_messages SET body=$2,search=chat_search_vector($2,chat_search_files($1)),search_v=2,edited_at=clock_timestamp(),
+        let names = attachment_names(&app.config.keys, &mut tx, id).await?;
+        sqlx::query("UPDATE chat_messages SET body=$2,search=to_tsvector('simple',$5),search_v=3,has_link=$6,edited_at=clock_timestamp(),
             erp_link=CASE WHEN $3 THEN $4::jsonb ELSE erp_link END WHERE id=$1")
-            .bind(id).bind(body).bind(link.is_some()).bind(link.flatten()).execute(&mut *tx).await?;
+            .bind(id).bind(app.config.keys.encrypt(BODY, body)?).bind(link.is_some()).bind(link.flatten())
+            .bind(app.config.keys.vector(body, &names)).bind(has_link(body)).execute(&mut *tx).await?;
     }
     if !recall && let Some((_, markup)) = bot {
         sqlx::query(
@@ -1248,22 +1343,8 @@ impl<'a> SearchFilters<'a> {
 }
 
 fn search_words(query: &str) -> Vec<&str> {
-    use unicode_general_category::{GeneralCategory::*, get_general_category};
-    query
-        .split(|c| {
-            !matches!(
-                get_general_category(c),
-                UppercaseLetter
-                    | LowercaseLetter
-                    | TitlecaseLetter
-                    | ModifierLetter
-                    | OtherLetter
-                    | DecimalNumber
-                    | LetterNumber
-                    | OtherNumber
-            )
-        })
-        .filter(|word| !word.is_empty() && word.chars().count() <= 50)
+    crate::crypto_store::words(query)
+        .filter(|word| word.chars().count() <= 50)
         .take(8)
         .collect()
 }
@@ -1288,10 +1369,16 @@ fn search_cursor(value: &Value) -> Result<(String, String)> {
     Ok((parsed.to_rfc3339(), id))
 }
 
+struct BlindSearch<'a> {
+    keys: &'a KeyRing,
+    terms: Vec<String>,
+    short: Vec<&'a str>,
+}
+
 async fn match_archive_rows(
     tx: &mut PgConnection,
     user: &str,
-    words: &[&str],
+    blind: &BlindSearch<'_>,
     filters: &SearchFilters<'_>,
     batch: &mut Vec<Value>,
     matched: &mut BTreeMap<(chrono::DateTime<chrono::FixedOffset>, String), Value>,
@@ -1300,35 +1387,63 @@ async fn match_archive_rows(
     if batch.is_empty() {
         return Ok(());
     }
-    let indexes: HashSet<i64> = sqlx::query_scalar(
-        "SELECT idx FROM jsonb_array_elements($1) WITH ORDINALITY AS t(row,idx)
-        WHERE (cardinality($2::text[])=0 OR chat_search_vector(row->>'body',
-            (SELECT string_agg(a->>'file_name',' ') FROM jsonb_array_elements(NULLIF(row->'attachments','null'::jsonb)) a))
-            @@ chat_prefix_query($2))
-        AND ($3::text IS NULL OR row->>'sender_id'=$3)
-        AND ($4::text IS NULL OR (row->>'created_at')::timestamptz >= $4::text::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-        AND ($5::text IS NULL OR (row->>'created_at')::timestamptz < ($5::text::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-        AND CASE $6::text
-            WHEN 'link' THEN row->>'body' ~* 'https?://'
-            WHEN 'file' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(row->'attachments','null'::jsonb)) a WHERE a->>'mime_type' NOT ILIKE 'image/%')
-            WHEN 'image' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(row->'attachments','null'::jsonb)) a WHERE a->>'mime_type' ILIKE 'image/%')
-            ELSE true END
-        AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$7 AND h.message_id=row->>'id')",
-    )
-    .bind(sqlx::types::Json(&*batch))
-    .bind(words)
-    .bind(filters.sender)
-    .bind(filters.since)
-    .bind(filters.until)
-    .bind(filters.kind)
-    .bind(user)
-    .fetch_all(tx)
-    .await?
-    .into_iter()
-    .collect();
-    for (index, row) in batch.drain(..).enumerate() {
-        if indexes.contains(&(index as i64 + 1)) {
-            matched.insert(content_key(&row)?, row);
+    let keys = blind.keys;
+    let ids: Vec<_> = batch.iter().filter_map(|row| row["id"].as_str()).collect();
+    let hidden: HashSet<String> = sqlx::query_scalar(
+        "SELECT message_id FROM chat_hidden_messages WHERE account_id=$1 AND message_id=ANY($2::text[])",
+    ).bind(user).bind(ids).fetch_all(tx).await?.into_iter().collect();
+    for row in batch.drain(..) {
+        let key = content_key(&row)?;
+        let local_date = (key.0.to_utc() + chrono::TimeDelta::hours(7))
+            .date_naive()
+            .to_string();
+        if hidden.contains(&key.1)
+            || filters
+                .sender
+                .is_some_and(|sender| row["sender_id"] != sender)
+            || filters
+                .since
+                .is_some_and(|since| local_date.as_str() < since)
+            || filters
+                .until
+                .is_some_and(|until| local_date.as_str() > until)
+        {
+            continue;
+        }
+        let body = keys.readable(
+            BODY,
+            row["body"].as_str().unwrap_or_default(),
+            row.get("id"),
+        );
+        let files = row["attachments"].as_array().into_iter().flatten();
+        let kind_matches = match filters.kind {
+            Some("link") => has_link(&body),
+            Some(kind @ ("image" | "file")) => files.clone().any(|file| {
+                file["mime_type"].as_str().is_some_and(|mime| {
+                    mime.get(..6)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+                        == (kind == "image")
+                })
+            }),
+            _ => true,
+        };
+        if !kind_matches {
+            continue;
+        }
+        let names = files
+            .filter_map(|file| {
+                file["file_name"]
+                    .as_str()
+                    .map(|name| keys.readable(FILE_NAME, name, file.get("id")).into_owned())
+            })
+            .collect::<Vec<_>>();
+        if matches_short(&blind.short, &body, &names)
+            && keys.matches(
+                &blind.terms,
+                std::iter::once(body.as_ref()).chain(names.iter().map(String::as_str)),
+            )
+        {
+            matched.insert(key, row);
             if matched.len() > limit {
                 matched.pop_first();
             }
@@ -1358,10 +1473,7 @@ pub async fn search(app: &State, user: &str, query: &Value) -> Result {
         Some(value) if value == "0" => false,
         _ => return Err(SEARCH_BAD_FILTER),
     };
-    let folded: String = sqlx::query_scalar("SELECT chat_fold($1)")
-        .bind(q)
-        .fetch_one(&app.db)
-        .await?;
+    let folded = crate::crypto_store::fold(q);
     let mut words = search_words(&folded);
     // Multi-term punctuation-only separators can leave only single-letter tokens.
     let blocked_short_query = words.len() > 1 && words.iter().all(|word| word.chars().count() == 1);
@@ -1388,26 +1500,91 @@ pub async fn search(app: &State, user: &str, query: &Value) -> Result {
         sqlx::query("SELECT 1 FROM chat_members WHERE user_id=$1 AND left_at IS NULL ORDER BY conversation_id FOR SHARE")
             .bind(user).execute(&mut *tx).await?;
     }
-    let mut rows: Vec<Value> = sqlx::query_scalar(&format!("SELECT to_jsonb(row) FROM (SELECT {} FROM chat_messages m
+    let blind = BlindSearch {
+        keys: &app.config.keys,
+        terms: app.config.keys.query_tokens(&words),
+        short: words
+            .iter()
+            .copied()
+            .filter(|word| word.chars().count() == 1)
+            .collect(),
+    };
+    let sql = format!("SELECT to_jsonb(row) FROM (SELECT {},m.search_v FROM chat_messages m
         JOIN chat_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 AND cm.left_at IS NULL
         WHERE ($3::text IS NULL OR m.conversation_id=$3) AND m.recalled_at IS NULL AND m.kind<>'sticker'
         AND {} AND NOT EXISTS(SELECT 1 FROM chat_hidden_messages h WHERE h.account_id=$1 AND h.message_id=m.id)
-        AND (cardinality($2::text[])=0 OR m.search @@ chat_prefix_query($2)
-            OR (m.search_v < 2 AND m.search @@ chat_prefix_query($10)))
+        AND (cardinality($2::text[])=0 OR (m.search_v = 3 AND ($12 = '' OR m.search @@ to_tsquery('simple',$12)))
+            OR (m.search_v < 3 AND (m.search @@ chat_prefix_query($2)
+                OR (m.search_v < 2 AND m.search @@ chat_prefix_query($10)))))
         AND ($4::text IS NULL OR m.sender_id=$4)
         AND ($5::text IS NULL OR m.created_at >= $5::text::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
         AND ($6::text IS NULL OR m.created_at < ($6::text::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
         AND CASE $7::text
-            WHEN 'link' THEN m.body ~* 'https?://'
+            WHEN 'link' THEN m.has_link OR m.search_v < 3
             WHEN 'file' THEN EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id AND a.revoked_at IS NULL AND a.mime_type NOT ILIKE 'image/%')
             WHEN 'image' THEN EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id AND a.revoked_at IS NULL AND a.mime_type ILIKE 'image/%')
             ELSE true END
         AND ($8::text IS NULL OR (m.created_at,m.id) < ($8::text::timestamptz,$9::text))
-        ORDER BY m.created_at DESC,m.id DESC LIMIT $11) row",db::MESSAGE,db::ELIGIBLE))
-        .bind(user).bind(&words).bind(conv)
-        .bind(filters.sender).bind(filters.since).bind(filters.until).bind(filters.kind)
-        .bind(before.as_ref().map(|(date, _)| date)).bind(before.as_ref().map(|(_, id)| id))
-        .bind(legacy_words).bind(limit + 1).fetch_all(&mut *tx).await?;
+        ORDER BY m.created_at DESC,m.id DESC LIMIT $11) row",db::MESSAGE,db::ELIGIBLE);
+    let mut candidates = sqlx::query_scalar::<_, Value>(&sql)
+        .bind(user)
+        .bind(&words)
+        .bind(conv)
+        .bind(filters.sender)
+        .bind(filters.since)
+        .bind(filters.until)
+        .bind(filters.kind)
+        .bind(before.as_ref().map(|(date, _)| date))
+        .bind(before.as_ref().map(|(_, id)| id))
+        .bind(legacy_words)
+        .bind((filters.kind != Some("link") && blind.short.is_empty()).then_some(limit + 1))
+        .bind(blind.terms.join(" & "))
+        .fetch(&mut *tx);
+    let mut rows = Vec::new();
+    while let Some(mut row) = futures_util::TryStreamExt::try_next(&mut candidates).await? {
+        let version = row
+            .as_object_mut()
+            .ok_or(INTERNAL)?
+            .remove("search_v")
+            .and_then(|value| value.as_i64())
+            .unwrap_or_default();
+        if filters.kind == Some("link")
+            && version < 3
+            && !has_link(
+                &blind
+                    .keys
+                    .readable(BODY, str_field(&row, "body")?, row.get("id")),
+            )
+        {
+            continue;
+        }
+        if version == 3 && !blind.short.is_empty() {
+            let body = blind
+                .keys
+                .readable(BODY, str_field(&row, "body")?, row.get("id"));
+            let names = row["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| {
+                    file["file_name"].as_str().map(|name| {
+                        blind
+                            .keys
+                            .readable(FILE_NAME, name, file.get("id"))
+                            .into_owned()
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !matches_short(&blind.short, &body, &names) {
+                continue;
+            }
+        }
+        rows.push(row);
+        if rows.len() > limit as usize {
+            break;
+        }
+    }
+    drop(candidates);
     let limit = limit as usize;
     let live_count = rows.len();
     if archives {
@@ -1427,7 +1604,7 @@ pub async fn search(app: &State, user: &str, query: &Value) -> Result {
                     match_archive_rows(
                         &mut tx,
                         user,
-                        &words,
+                        &blind,
                         &filters,
                         &mut batch,
                         &mut matched,
@@ -1439,7 +1616,7 @@ pub async fn search(app: &State, user: &str, query: &Value) -> Result {
             match_archive_rows(
                 &mut tx,
                 user,
-                &words,
+                &blind,
                 &filters,
                 &mut batch,
                 &mut matched,
@@ -1705,30 +1882,38 @@ pub async fn forward(app: &State, user: &str, source: &str, input: &Value) -> Re
         } else {
             row["forwarded_from"].clone()
         };
-        let body = str_field(&row, "body")?;
-        sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,sticker_id,meta,forwarded_from,search,search_v)
-            VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,chat_search_vector($6,NULL),2)")
-            .bind(&id).bind(target).bind(number).bind(user).bind(str_field(&row,"kind")?).bind(body)
-            .bind(row["sticker_id"].as_str()).bind(row.get("meta").filter(|v|!v.is_null())).bind(origin)
+        let body = app.config.keys.decrypt(BODY, str_field(&row, "body")?)?;
+        sqlx::query("INSERT INTO chat_messages(id,conversation_id,seq,sender_id,sender_name,kind,body,sticker_id,meta,forwarded_from,search,search_v,has_link)
+            VALUES($1,$2,$3,$4,(SELECT display_name FROM chat_accounts WHERE id=$4),$5,$6,$7,$8,$9,''::tsvector,3,$10)")
+            .bind(&id).bind(target).bind(number).bind(user).bind(str_field(&row,"kind")?).bind(app.config.keys.encrypt(BODY, &body)?)
+            .bind(row["sticker_id"].as_str()).bind(row.get("meta").filter(|v|!v.is_null())).bind(origin).bind(has_link(&body))
             .execute(&mut *tx).await?;
         let original = str_field(&row, "id")?;
         if row["kind"] == "poll" {
-            sqlx::query(
-                "INSERT INTO chat_polls(message_id,question,options,anonymous,multiple)
-                SELECT $1,question,options,anonymous,multiple FROM chat_polls WHERE message_id=$2",
-            )
-            .bind(&id)
-            .bind(original)
-            .execute(&mut *tx)
-            .await?;
+            let (question, options, anonymous, multiple): (String, Value, bool, bool) =
+                sqlx::query_as("SELECT question,options,anonymous,multiple FROM chat_polls WHERE message_id=$1")
+                    .bind(original).fetch_one(&mut *tx).await?;
+            let keys = &app.config.keys;
+            let question = keys.decrypt(crate::crypto_store::QUESTION, &question)?;
+            sqlx::query("INSERT INTO chat_polls(message_id,question,options,anonymous,multiple) VALUES($1,$2,$3,$4,$5)")
+                .bind(&id).bind(keys.encrypt(crate::crypto_store::QUESTION, &question)?)
+                .bind(keys.encode_options(&options, crate::crypto_store::OptionWrite::Reencrypt)?).bind(anonymous).bind(multiple)
+                .execute(&mut *tx).await?;
         }
-        sqlx::query("INSERT INTO chat_attachments(id,conversation_id,message_id,uploaded_by,s3_key,file_name,file_size,mime_type,width,height,voice_duration)
-            SELECT gen_random_uuid()::text,$1,$2,$3,s3_key,file_name,file_size,mime_type,width,height,voice_duration
-            FROM chat_attachments WHERE conversation_id=$4 AND message_id=$5 AND revoked_at IS NULL")
-            .bind(target).bind(&id).bind(user).bind(source).bind(original).execute(&mut *tx).await?;
-        refresh_search(&mut tx, &id).await?;
+        let source_files: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,file_name FROM chat_attachments WHERE conversation_id=$1 AND message_id=$2 AND revoked_at IS NULL",
+        ).bind(source).bind(original).fetch_all(&mut *tx).await?;
+        for (attachment, name) in source_files {
+            let name = app.config.keys.decrypt(FILE_NAME, &name)?;
+            sqlx::query("INSERT INTO chat_attachments(id,conversation_id,message_id,uploaded_by,s3_key,file_name,file_size,mime_type,width,height,voice_duration)
+                SELECT gen_random_uuid()::text,$1,$2,$3,s3_key,$5,file_size,mime_type,width,height,voice_duration
+                FROM chat_attachments WHERE id=$4 AND revoked_at IS NULL")
+                .bind(target).bind(&id).bind(user).bind(attachment)
+                .bind(app.config.keys.encrypt(FILE_NAME, &name)?).execute(&mut *tx).await?;
+        }
+        refresh_search(&app.config.keys, &mut tx, &id, &body).await?;
         let message = message(&mut tx, &id).await?.ok_or(INTERNAL)?;
-        crate::bots::enqueue(&mut tx, &message, &conversation, user).await?;
+        crate::bots::enqueue(&app.config.keys, &mut tx, &message, &conversation, user).await?;
         last_id = id;
         last_seq = number;
     }

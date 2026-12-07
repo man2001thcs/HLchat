@@ -200,6 +200,7 @@ async fn batch(app: &State) -> Result<()> {
     tx.commit().await?;
     let mut payload = row["payload"].clone();
     payload["update_id"] = json!(update);
+    let payload = app.config.keys.decrypt_bot_payload(payload);
     let error = deliver(app, url, row["secret"].as_str(), &payload).await;
     let mut tx = app.db.begin().await?;
     sqlx::query(

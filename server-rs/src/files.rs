@@ -482,14 +482,19 @@ pub async fn store_upload(
         .filter(|segment| segment.bytes().any(|b| b != b'_'))
         .collect::<Vec<_>>()
         .join("/");
-    let key = key(&format!("chat/{folder}"), &file.name, &file.mime);
+    // Keep the extension used by media handling, without embedding the user's filename.
+    let object_name = file.name.rsplit_once('.').map_or_else(
+        || "attachment".to_owned(),
+        |(_, extension)| format!("attachment.{extension}"),
+    );
+    let key = key(&format!("chat/{folder}"), &object_name, &file.mime);
     app.storage.put(&key, file.file.path(), &file.mime).await?;
     let result: Result<()> = async {
         let mut tx = app.db.begin().await?;
         db::member(&mut tx,conv,user,true).await?;
         sqlx::query("INSERT INTO chat_attachments(id,conversation_id,uploaded_by,s3_key,file_name,file_size,mime_type,voice_duration)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8::double precision)")
-            .bind(id()).bind(conv).bind(user).bind(&key).bind(&file.name).bind(file.size)
+            .bind(id()).bind(conv).bind(user).bind(&key).bind(app.config.keys.encrypt(crate::crypto_store::FILE_NAME, &file.name)?).bind(file.size)
             .bind(&file.mime).bind(duration).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
@@ -974,6 +979,10 @@ pub async fn download(
     let size = file["file_size"].as_u64().ok_or(INTERNAL)?;
     let name = file["file_name"].as_str().ok_or(INTERNAL)?;
     let mime = file["mime_type"].as_str().ok_or(INTERNAL)?;
+    let name = app
+        .config
+        .keys
+        .readable(crate::crypto_store::FILE_NAME, name, file.get("id"));
     let extension = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -1025,7 +1034,7 @@ pub async fn download(
                 }
             })
             .collect();
-        let encoded = encode_component(name);
+        let encoded = encode_component(&name);
         let disposition = if name == ascii {
             format!("attachment; filename=\"{ascii}\"")
         } else {

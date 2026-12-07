@@ -169,6 +169,7 @@ pub async fn preview(app: &State, user: &str, id: &str, image: bool) -> Result<R
     .await?
     .ok_or(MISSING)?;
     tx.commit().await?;
+    let body = app.config.keys.decrypt(crate::crypto_store::BODY, &body)?;
     let matched = LINK
         .find_iter(&body)
         .find_map(|scheme| {

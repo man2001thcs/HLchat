@@ -259,7 +259,12 @@ export function ConversationPane({ row, rows, userId, revision, target, back, la
             openMenu={(anchor, point) => {
               const bubble = anchor.closest('[data-message-row]')?.querySelector<HTMLElement>('[data-message-bubble]') ?? anchor;
               const spot = pointAnchor.current;
-              if (point && spot) { spot.style.left = point.x + 'px'; spot.style.top = point.y + 'px'; }
+              if (point && spot) {
+                // `fixed` bị lệch khi tổ tiên có transform / translate (hiệu ứng chuyển cảnh) → đo vị trí thật rồi bù độ lệch.
+                spot.style.left = point.x + 'px'; spot.style.top = point.y + 'px';
+                const placed = spot.getBoundingClientRect();
+                spot.style.left = 2 * point.x - placed.left + 'px'; spot.style.top = 2 * point.y - placed.top + 'px';
+              }
               menuAnchor.current = point && spot ? spot : bubble;
               menuReturn.current = bubble;
               setMenuAtPoint(!!point && !!spot);

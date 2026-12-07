@@ -10,6 +10,34 @@ SET xmloption = content;
 SET client_min_messages = warning;
 SET row_security = off;
 
+CREATE FUNCTION public.chat_fold(value text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT translate(lower(normalize(value)),
+    'àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ',
+    'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyydaaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd')
+$$;
+
+CREATE FUNCTION public.chat_prefix_query(words text[]) RETURNS tsquery
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT to_tsquery('simple', string_agg(quote_literal(word) || ':*', ' & '))
+  FROM unnest(words) AS word
+$$;
+
+CREATE FUNCTION public.chat_search_files(message text) RETURNS text
+    LANGUAGE sql STABLE PARALLEL SAFE
+    AS $$
+  SELECT string_agg(file_name, ' ') FROM chat_attachments
+  WHERE message_id = message AND revoked_at IS NULL
+$$;
+
+CREATE FUNCTION public.chat_search_vector(body text, names text) RETURNS tsvector
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT to_tsvector('simple', regexp_replace(chat_fold(coalesce(body, '') || ' ' || coalesce(names, '')), '[^[:alnum:]]+', ' ', 'g'))
+$$;
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -66,6 +94,7 @@ CREATE TABLE public.chat_archives (
     message_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     client_keys jsonb DEFAULT '[]'::jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    enc_v smallint DEFAULT 0 NOT NULL,
     CONSTRAINT chat_archives_month_check CHECK ((month ~ '^[0-9]{4}-[0-9]{2}$'::text))
 );
 
@@ -244,7 +273,13 @@ CREATE TABLE public.chat_messages (
     sticker_id text,
     forwarded_from jsonb,
     mentions text[] DEFAULT '{}'::text[] NOT NULL,
-    CONSTRAINT chat_messages_body_v2 CHECK ((char_length(body) <= 4096)),
+    search_v smallint DEFAULT 1 NOT NULL,
+    has_link boolean DEFAULT false NOT NULL,
+    CONSTRAINT chat_messages_body_v3 CHECK (
+CASE
+    WHEN (search_v >= 3) THEN ((body ~~ 'enc:v%:%'::text) AND (char_length(body) <= 22000))
+    ELSE (char_length(body) <= 4096)
+END),
     CONSTRAINT chat_messages_kind_v4 CHECK ((kind = ANY (ARRAY['text'::text, 'system'::text, 'call'::text, 'sticker'::text, 'voice'::text, 'poll'::text])))
 );
 
@@ -536,9 +571,13 @@ CREATE INDEX chat_messages_archive_time ON public.chat_messages USING btree (cre
 
 CREATE UNIQUE INDEX chat_messages_conversation_seq ON public.chat_messages USING btree (conversation_id, seq DESC);
 
+CREATE INDEX chat_messages_encrypt_backfill ON public.chat_messages USING btree (id) WHERE (search_v < 3);
+
 CREATE INDEX chat_messages_mentions ON public.chat_messages USING gin (mentions);
 
 CREATE INDEX chat_messages_search ON public.chat_messages USING gin (search);
+
+CREATE INDEX chat_messages_search_backfill ON public.chat_messages USING btree (id) WHERE (search_v < 2);
 
 CREATE INDEX chat_messages_sender_time ON public.chat_messages USING btree (sender_id, created_at);
 

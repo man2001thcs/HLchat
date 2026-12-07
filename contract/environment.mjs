@@ -160,6 +160,9 @@ export async function withServer(task, { schemaOnly = false } = {}) {
       PATH: process.env.PATH,
       NODE_ENV: 'production', PORT: String(port), TRUST_PROXY: 'loopback',
       CHAT_DATABASE_URL: url.href, CHAT_PUBLIC_URL: base, CHAT_JWT_SECRET: jwtSecret,
+      CHAT_DATA_KEYS: "1:" + randomBytes(32).toString("base64"),
+      CHAT_BLIND_KEY: randomBytes(32).toString("base64"),
+      CHAT_ENCRYPT_BACKFILL: process.env.CONTRACT_ENCRYPT_BACKFILL === '1' ? '1' : '',
       UPLOAD_TMP_DIR: join(directory, 'incoming'),
       ERP_OAUTH_ISSUER: mock.issuer, ERP_OAUTH_JWKS_URL: mock.issuer + '/api/oauth/jwks',
       TURN_SECRET: turnSecret, TURN_URLS: 'turn:127.0.0.1:3478', STUN_URLS: 'stun:127.0.0.1:3478',
@@ -205,6 +208,7 @@ export async function withServer(task, { schemaOnly = false } = {}) {
         }
       },
       testEnv: {
+        CONTRACT_ENCRYPT_BACKFILL: serverEnv.CHAT_ENCRYPT_BACKFILL,
         CONTRACT_BASE_URL: base, CONTRACT_ERP_FIXTURE_URL: mock.issuer,
         CONTRACT_TEST_DATABASE_URL: url.href,
         CONTRACT_TURN_SECRET: turnSecret, CONTRACT_JWT_SECRET: jwtSecret,

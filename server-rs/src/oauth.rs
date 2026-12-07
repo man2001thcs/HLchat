@@ -116,6 +116,7 @@ pub(crate) async fn prepare_erp_profile(
 }
 
 pub async fn sync_department(
+    keys: &crate::crypto_store::KeyRing,
     db: &mut PgConnection,
     user: &str,
     key: Option<&str>,
@@ -131,7 +132,7 @@ pub async fn sync_department(
     .fetch_all(&mut *db)
     .await?;
     for conv in &changed {
-        department_message(db, conv, user, false).await?;
+        department_message(keys, db, conv, user, false).await?;
     }
     if let Some(key) = key {
         let (conv, seq): (String, i64) = sqlx::query_as("INSERT INTO chat_conversations(id,kind,title,department_key)
@@ -140,7 +141,7 @@ pub async fn sync_department(
         if sqlx::query("INSERT INTO chat_members(conversation_id,user_id,last_read_seq) VALUES($1,$2,$3)
             ON CONFLICT(conversation_id,user_id) DO UPDATE SET left_at=NULL,joined_at=now(),last_read_seq=EXCLUDED.last_read_seq
             WHERE chat_members.left_at IS NOT NULL").bind(&conv).bind(user).bind(seq).execute(&mut *db).await?.rows_affected() > 0 {
-            department_message(db, &conv, user, true).await?;
+            department_message(keys, db, &conv, user, true).await?;
             changed.push(conv);
         }
     }
@@ -148,6 +149,7 @@ pub async fn sync_department(
 }
 
 async fn department_message(
+    keys: &crate::crypto_store::KeyRing,
     db: &mut PgConnection,
     conv: &str,
     user: &str,
@@ -166,9 +168,10 @@ async fn department_message(
     body.push_str(suffix);
     let message = id();
     sqlx::query("WITH seq AS (UPDATE chat_conversations SET max_seq=max_seq+1 WHERE id=$2 RETURNING max_seq)
-        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,search,search_v,created_at)
-        SELECT $1,$2,max_seq,'system',$3,chat_search_vector($3,NULL),2,clock_timestamp() FROM seq")
-        .bind(&message).bind(conv).bind(&body).execute(&mut *db).await?;
+        INSERT INTO chat_messages(id,conversation_id,seq,kind,body,search,search_v,created_at,has_link)
+        SELECT $1,$2,max_seq,'system',$3,to_tsvector('simple',$4),3,clock_timestamp(),$5 FROM seq")
+        .bind(&message).bind(conv).bind(keys.encrypt(crate::crypto_store::BODY, &body)?)
+        .bind(keys.vector(&body, &[])).bind(crate::crypto_store::has_link(&body)).execute(&mut *db).await?;
     crate::db::last_message(db, &message).await
 }
 
@@ -337,6 +340,7 @@ pub async fn login(app: &State, input: &Value, ip: &str) -> Result {
             .await?;
     }
     let changed = sync_department(
+        &app.config.keys,
         &mut tx,
         user,
         if locked {

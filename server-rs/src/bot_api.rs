@@ -424,8 +424,14 @@ async fn sync_user(app: &State, data: &Value) -> Result {
         } else {
             None
         };
-        let changed =
-            oauth::sync_department(&mut tx, user, key, row["department_name"].as_str()).await?;
+        let changed = oauth::sync_department(
+            &app.config.keys,
+            &mut tx,
+            user,
+            key,
+            row["department_name"].as_str(),
+        )
+        .await?;
         files::commit_erp_profile(app, tx, &row, data, avatar).await?;
         if inactive {
             realtime::revoke(app, user, None, None);

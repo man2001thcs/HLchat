@@ -31,9 +31,14 @@ impl<'a> Poll<'a> {
         })
     }
 
-    pub async fn insert(&self, db: &mut PgConnection, id: &str) -> Result<()> {
+    pub async fn insert(
+        &self,
+        keys: &crate::crypto_store::KeyRing,
+        db: &mut PgConnection,
+        id: &str,
+    ) -> Result<()> {
         sqlx::query("INSERT INTO chat_polls(message_id,question,options,anonymous,multiple) VALUES($1,$2,$3,$4,$5)")
-            .bind(id).bind(self.question).bind(json!(self.options)).bind(self.anonymous).bind(self.multiple).execute(db).await?;
+            .bind(id).bind(keys.encrypt(crate::crypto_store::QUESTION, self.question)?).bind(keys.encode_options(&json!(self.options), crate::crypto_store::OptionWrite::New)?).bind(self.anonymous).bind(self.multiple).execute(db).await?;
         Ok(())
     }
 }
